@@ -2787,12 +2787,9 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
     where = ["s.deleted_at IS NULL"]
     args: list[Any] = []
     if filter == "ready":
-        where.append("(n.state='ready' OR (n.state IS NULL AND EXISTS("
-                     "SELECT 1 FROM summaries su WHERE su.session_id=s.id)))")
+        where.append(_FILTER_READY)
     elif filter == "running":
-        where.append("(n.state IN ('queued','running') OR EXISTS("
-                     "SELECT 1 FROM analysis_runs r WHERE r.session_id=s.id "
-                     "AND r.status IN ('queued','running')))")
+        where.append(_FILTER_RUNNING)
     elif filter == "nogen":
         where.append("NOT EXISTS(SELECT 1 FROM summaries su WHERE su.session_id=s.id)")
     elif filter == "week":
@@ -2801,24 +2798,11 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
     elif filter == "follow":
         where.append("EXISTS(SELECT 1 FROM follows f WHERE f.last_session_id=s.id)")
     keyword = str(q or "").strip()
-    if keyword:
+    kw_sql, kw_args = _keyword_where(keyword)
+    if kw_sql:
         # 关键词过滤：标题 + 已索引的笔记正文（note_units），与计数共用同一谓词。
-        like = ("%" + keyword.replace("\\", "\\\\").replace("%", "\\%")
-                .replace("_", "\\_") + "%")
-        # 覆盖卡片实际展示的文字：标题、主播名、概述、主题 + 已索引笔记正文/署名。
-        # summaries.payload_json 兜底：历史总结可能还没建 note_units 索引。
-        where.append(
-            "(s.title LIKE ? ESCAPE '\\' "
-            "OR EXISTS(SELECT 1 FROM note_units nu WHERE nu.session_id=s.id AND ("
-            "     nu.title LIKE ? ESCAPE '\\' OR nu.text LIKE ? ESCAPE '\\' "
-            "     OR nu.speaker LIKE ? ESCAPE '\\')) "
-            "OR EXISTS(SELECT 1 FROM summaries su WHERE su.session_id=s.id "
-            "AND json_valid(su.payload_json) AND ("
-            "     json_extract(su.payload_json,'$.session_title') LIKE ? ESCAPE '\\' "
-            "     OR json_extract(su.payload_json,'$.overview') LIKE ? ESCAPE '\\' "
-            "     OR json_extract(su.payload_json,'$.host_speaker') LIKE ? ESCAPE '\\' "
-            "     OR json_extract(su.payload_json,'$.topics') LIKE ? ESCAPE '\\')))")
-        args.extend([like] * 8)
+        where.append(kw_sql)
+        args.extend(kw_args)
     # 当前筛选下的结果总数（不含翻页 cursor），用于「共 N 条」。
     total = int(conn.execute(
         "SELECT COUNT(*) AS n FROM sessions s LEFT JOIN notes n "
@@ -2899,30 +2883,71 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
                "duration": float(last.get("duration_s") or 0),
                "generated": last.get("note_generated_at") or ""}[sort]
         next_cursor = "%s|%s" % (key, last["id"])
+    # library_total：未过滤的库内总数（不含关键词/筛选），用于空态区分「库为空」vs「无筛选结果」。
+    library_total = int(conn.execute(
+        "SELECT COUNT(*) AS n FROM sessions WHERE deleted_at IS NULL").fetchone()["n"] or 0)
     return {"items": items, "next_cursor": next_cursor, "total": total,
-            "counts": _library_counts(conn), "stats": _library_stats_conn(conn)}
+            "counts": _library_counts(conn, since=since, q=keyword),
+            "library_total": library_total,
+            "stats": _library_stats_conn(conn)}
 
 
-def _library_counts(conn: sqlite3.Connection) -> dict:
-    total = conn.execute("SELECT COUNT(*) AS n FROM sessions "
-                         "WHERE deleted_at IS NULL").fetchone()["n"]
-    ready = conn.execute(
-        "SELECT COUNT(*) AS n FROM sessions s LEFT JOIN notes n "
-        "ON n.session_id=s.id WHERE s.deleted_at IS NULL AND "
-        "(n.state='ready' OR (n.state IS NULL AND EXISTS("
-        "SELECT 1 FROM summaries su WHERE su.session_id=s.id)))").fetchone()["n"]
-    running = conn.execute(
-        "SELECT COUNT(*) AS n FROM sessions s LEFT JOIN notes n "
-        "ON n.session_id=s.id WHERE s.deleted_at IS NULL AND "
-        "(n.state IN ('queued','running') OR EXISTS("
-        "SELECT 1 FROM analysis_runs r WHERE r.session_id=s.id "
-        "AND r.status IN ('queued','running')))").fetchone()["n"]
-    follows = conn.execute("SELECT COUNT(*) AS n FROM follows").fetchone()["n"]
-    live = conn.execute("SELECT COUNT(*) AS n FROM follows "
-                        "WHERE live_state='live'").fetchone()["n"]
-    return {"all": int(total or 0), "ready": int(ready or 0),
-            "running": int(running or 0), "follows": int(follows or 0),
-            "follows_live": int(live or 0)}
+# 「已生成」/「生成中」两种状态谓词：主查询与各筛选计数共用，保证数字与列表一致。
+_FILTER_READY = ("(n.state='ready' OR (n.state IS NULL AND EXISTS("
+                 "SELECT 1 FROM summaries su WHERE su.session_id=s.id)))")
+_FILTER_RUNNING = ("(n.state IN ('queued','running') OR EXISTS("
+                   "SELECT 1 FROM analysis_runs r WHERE r.session_id=s.id "
+                   "AND r.status IN ('queued','running')))")
+
+
+def _keyword_where(q: str) -> tuple[str, list[Any]]:
+    """关键词过滤片段：标题 + 已索引的笔记正文（note_units），与计数共用同一谓词。
+
+    覆盖卡片实际展示的文字：标题、主播名、概述、主题 + 已索引笔记正文/署名。
+    summaries.payload_json 兜底：历史总结可能还没建 note_units 索引。
+    """
+    keyword = str(q or "").strip()
+    if not keyword:
+        return "", []
+    like = ("%" + keyword.replace("\\", "\\\\").replace("%", "\\%")
+            .replace("_", "\\_") + "%")
+    sql = ("(s.title LIKE ? ESCAPE '\\' "
+           "OR EXISTS(SELECT 1 FROM note_units nu WHERE nu.session_id=s.id AND ("
+           "     nu.title LIKE ? ESCAPE '\\' OR nu.text LIKE ? ESCAPE '\\' "
+           "     OR nu.speaker LIKE ? ESCAPE '\\')) "
+           "OR EXISTS(SELECT 1 FROM summaries su WHERE su.session_id=s.id "
+           "AND json_valid(su.payload_json) AND ("
+           "     json_extract(su.payload_json,'$.session_title') LIKE ? ESCAPE '\\' "
+           "     OR json_extract(su.payload_json,'$.overview') LIKE ? ESCAPE '\\' "
+           "     OR json_extract(su.payload_json,'$.host_speaker') LIKE ? ESCAPE '\\' "
+           "     OR json_extract(su.payload_json,'$.topics') LIKE ? ESCAPE '\\')))")
+    return sql, [like] * 8
+
+
+def _library_counts(conn: sqlite3.Connection, since: str = "", q: str = "") -> dict:
+    """各筛选各自的条数（全部/本周/已生成/生成中）。
+
+    计数与列表共用同一关键词谓词：带关键词时只统计命中关键词的笔记；
+    ``week`` 与 filter=week 共用 ``since``（本周一 00:00）；不含翻页 cursor。
+    """
+    kw_sql, kw_args = _keyword_where(q)
+    base = (" FROM sessions s LEFT JOIN notes n ON n.session_id=s.id "
+            "WHERE s.deleted_at IS NULL" + ((" AND " + kw_sql) if kw_sql else ""))
+
+    def count(cond: str = "", cond_args: list[Any] | None = None) -> int:
+        sql = "SELECT COUNT(*) AS n" + base + cond
+        args = list(kw_args) + list(cond_args or [])
+        return int(conn.execute(sql, args).fetchone()["n"] or 0)
+
+    total = count()
+    ready = count(" AND " + _FILTER_READY)
+    running = count(" AND " + _FILTER_RUNNING)
+    week = count(" AND COALESCE(s.started_at,'')>=?", [since or "0000"])
+    follows = int(conn.execute("SELECT COUNT(*) AS n FROM follows").fetchone()["n"] or 0)
+    live = int(conn.execute("SELECT COUNT(*) AS n FROM follows "
+                            "WHERE live_state='live'").fetchone()["n"] or 0)
+    return {"all": total, "ready": ready, "running": running, "week": week,
+            "follows": follows, "follows_live": live}
 
 
 def _library_stats_conn(conn: sqlite3.Connection) -> dict:
