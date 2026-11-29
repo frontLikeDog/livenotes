@@ -75,8 +75,24 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
           <option value="generated">生成时间</option>
         </select>
       </label>
-      <span class="count filter-status" id="libCount" aria-live="polite" aria-atomic="true">共 0 条</span>
     </div>
+
+    <!-- 固定摘要卡：翻页不消失；分行写清当前范围、时间、状态、排序、搜索词；醒目共 N 条；各筛选条数；当前页码；一键清除筛选。 -->
+    <section class="lib-summary" id="libSummary" aria-label="当前筛选与总数">
+      <div class="lib-summary-head">
+        <span class="count lib-summary-total" id="libCount" aria-live="polite" aria-atomic="true">共 0 条</span>
+        <span class="lib-summary-page" id="libSummaryPage" aria-live="polite" aria-atomic="true">第 1 页</span>
+        <button class="btn btn-ghost lib-summary-clear" type="button" id="libClearFilters">清除筛选</button>
+      </div>
+      <dl class="lib-summary-lines">
+        <div class="lib-summary-line"><dt>当前范围</dt><dd id="libSumScope">全部</dd></div>
+        <div class="lib-summary-line"><dt>时间</dt><dd id="libSumTime">全部时间</dd></div>
+        <div class="lib-summary-line"><dt>状态</dt><dd id="libSumStatus">全部状态</dd></div>
+        <div class="lib-summary-line"><dt>排序</dt><dd id="libSumSort">最近记录</dd></div>
+        <div class="lib-summary-line"><dt>搜索词</dt><dd id="libSumQuery">无</dd></div>
+      </dl>
+      <div class="lib-summary-filters" id="libSumFilters" aria-label="各筛选条数"></div>
+    </section>
 
     <div class="library-grid" id="libGrid" aria-live="polite"></div>
 
@@ -88,7 +104,9 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     </div>
 
     <div class="library-more" id="libMoreWrap" hidden>
-      <button class="btn btn-ghost" type="button" id="libMore">加载更早的笔记</button>
+      <button class="btn btn-ghost" type="button" id="libPrev">上一页</button>
+      <span class="page-indicator" id="libPageInfo" aria-live="polite" aria-atomic="true">第 1 页</span>
+      <button class="btn btn-ghost" type="button" id="libNext">下一页</button>
     </div>
 
     <p class="page-footnote">笔记在记录结束后自动生成，音频与逐字稿只保存在本机。删除或清理旧录音请到文件中心。</p>
@@ -99,8 +117,31 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
 <script>
 (function () {
   'use strict';
-  var S = { filter: 'all', sort: 'time', q: '', cursor: '', items: [], counts: {},
-    total: 0, busy: false, seq: 0 };
+  var FILTER_LABELS = { all: '全部', week: '本周', ready: '已生成', running: '生成中' };
+  var SORT_LABELS = { time: '最近记录', duration: '时长', generated: '生成时间' };
+  var FILTER_ORDER = [['all', '全部'], ['week', '本周'], ['ready', '已生成'], ['running', '生成中']];
+
+  // 翻页模型：游标栈。cursors[0]=''（第一页）；cursors[k] 为取第 k+1 页所需的游标。
+  // 切换筛选/排序/关键词或一键清除筛选后，自动回到第一页。
+  var S = { filter: 'all', sort: 'time', q: '', page: 1, cursors: [''], hasNext: false,
+    items: [], counts: {}, total: 0, libraryTotal: 0, busy: false, seq: 0 };
+
+  function pageSize() {
+    return (P1.perf && P1.perf.effective && P1.perf.effective.library_page) || 24;
+  }
+  function totalPages() {
+    var total = S.total || 0;
+    return total > 0 ? Math.max(1, Math.ceil(total / pageSize())) : 1;
+  }
+  function mondayISO() {
+    var d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  function filterLabel(f) { return FILTER_LABELS[f] || '全部'; }
+  function sortLabel(s) { return SORT_LABELS[s] || SORT_LABELS.time; }
 
   function card(item, featured) {
     var meta = P1.noteState(item.note_state, item.progress);
@@ -176,20 +217,16 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     return button;
   }
 
-  function render(reset, added) {
+  function render() {
     var grid = P1.$('#libGrid');
-    if (reset) grid.innerHTML = '';
-    (added || S.items).forEach(function (item, index) {
+    grid.innerHTML = '';
+    S.items.forEach(function (item, index) {
       // 搜索/筛选态下不放大第一张卡片；仅「全部」无关键词时保留首图。
-      grid.appendChild(card(item, reset && index === 0 && S.filter === 'all' && !S.q));
+      grid.appendChild(card(item, index === 0 && S.filter === 'all' && !S.q && S.page === 1));
     });
-    P1.$('#libMoreWrap').hidden = !S.cursor;
-    P1.$('#libEmpty').hidden = S.items.length > 0 || S.busy;
-    // 当前筛选（含关键词）后的结果总数；翻页不改变，0 条也明确显示。
-    var total = S.total || 0;
-    P1.$('#libCount').textContent = '共 ' + total + ' 条';
     // 空状态保留：库里本来就没有笔记 vs. 筛选/关键词没有匹配，两种提示分开。
-    var libTotal = S.counts.all || 0;
+    P1.$('#libEmpty').hidden = S.items.length > 0 || S.busy;
+    var libTotal = S.libraryTotal || 0;
     if (!S.items.length && !S.busy && libTotal > 0) {
       P1.$('#libEmptyKicker').textContent = '没有筛选结果';
       P1.$('#libEmptyTitle').textContent = '没有符合当前筛选的笔记。';
@@ -200,15 +237,57 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
       P1.$('#libEmptyText').textContent =
         '音频和逐字稿只保存在本机；记录结束后会自动整理出要点、高光与说话人。';
     }
+    renderSummary();
+    renderPager();
+  }
+
+  // 固定摘要卡：翻页不消失；数字与当前列表一致。
+  function renderSummary() {
+    var pages = totalPages();
+    var page = Math.min(Math.max(1, S.page), pages);
+    // 当前筛选（含关键词）后的结果总数；翻页不改变，0 条也明确显示。
+    P1.$('#libCount').textContent = '共 ' + (S.total || 0) + ' 条';
+    P1.$('#libSummaryPage').textContent = '第 ' + page + ' 页 / 共 ' + pages + ' 页';
+    P1.$('#libSumScope').textContent = filterLabel(S.filter);
+    P1.$('#libSumTime').textContent =
+      S.filter === 'week' ? '本周起 ' + mondayISO() + '（本周一 00:00）' : '全部时间';
+    P1.$('#libSumStatus').textContent =
+      S.filter === 'ready' ? '已生成' : (S.filter === 'running' ? '生成中' : '全部状态');
+    P1.$('#libSumSort').textContent = sortLabel(S.sort);
+    P1.$('#libSumQuery').textContent = S.q ? S.q : '无';
+    // 各筛选各有多少条（全部/本周/已生成/生成中），与服务端计数一致。
+    var box = P1.$('#libSumFilters');
+    box.innerHTML = '';
+    FILTER_ORDER.forEach(function (pair) {
+      var key = pair[0];
+      var n = (S.counts && typeof S.counts[key] === 'number') ? S.counts[key] : 0;
+      var span = document.createElement('span');
+      span.className = 'lib-summary-chip' + (S.filter === key ? ' is-on' : '');
+      var label = document.createElement('span');
+      label.className = 'lib-summary-chip-label';
+      label.textContent = pair[1];
+      var num = document.createElement('span');
+      num.className = 'lib-summary-chip-num';
+      num.textContent = n;
+      span.appendChild(label);
+      span.appendChild(num);
+      box.appendChild(span);
+    });
+  }
+
+  function renderPager() {
+    var pages = totalPages();
+    var page = Math.min(Math.max(1, S.page), pages);
+    P1.$('#libMoreWrap').hidden = !(S.hasNext || S.page > 1);
+    P1.$('#libPrev').disabled = S.busy || S.page <= 1;
+    P1.$('#libNext').disabled = S.busy || !S.hasNext;
+    P1.$('#libPageInfo').textContent = '第 ' + page + ' 页 / 共 ' + pages + ' 页';
   }
 
   // ---------------- 「生成中」进度自动刷新 ----------------
   var POLL_MS = 3000;
   var pollTimer = 0;
 
-  function pageSize() {
-    return (P1.perf && P1.perf.effective && P1.perf.effective.library_page) || 24;
-  }
   function buildUrl(limit, cursor) {
     return '/api/library/cards?limit=' + limit + '&filter=' + encodeURIComponent(S.filter)
       + '&sort=' + encodeURIComponent(S.sort)
@@ -219,15 +298,14 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
   function hasRunning() {
     return S.items.some(function (it) { return isRunningState(it.note_state); });
   }
-  function updateCount() {
-    P1.$('#libCount').textContent = '共 ' + (S.total || 0) + ' 条';
-  }
   function schedulePoll() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = 0; }
     if (!hasRunning()) return; // 没有「生成中」的卡片就停止轮询
     pollTimer = setTimeout(poll, POLL_MS);
   }
   // 轮询只更新「生成中」的卡片；转为「已生成」时重渲染为完整的已生成卡片。
+  // 轮询永远取第一页（不带 cursor）：只需刷新首页里正在生成的卡片，
+  // 翻到第 N 页时不会用首页结果覆盖当前页。
   function poll() {
     pollTimer = 0;
     if (document.hidden || S.busy || !hasRunning()) { schedulePoll(); return; }
@@ -236,7 +314,6 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
       if (d.error) { schedulePoll(); return; }
       var items = d.items || [];
       S.counts = d.counts || S.counts;
-      if (typeof d.total === 'number') S.total = d.total;
       var byId = {};
       items.forEach(function (it) { byId[it.session_id] = it; });
       var completed = false;
@@ -247,11 +324,13 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
         if (isRunningState(old.note_state) && !isRunningState(fresh.note_state)) completed = true;
         S.items[i] = fresh;
       }
-      if (completed) { load(true); return; } // 完成转为「已生成」：按当前筛选重新加载
+      if (completed) { loadPage(true); return; } // 完成转为「已生成」：按当前筛选重新加载
       items.forEach(function (it) {
         if (isRunningState(it.note_state)) replaceCard(it.session_id, it);
       });
-      updateCount();
+      // 生成中的卡片不会改变「共 N 条」（它本来就在当前筛选内），只有生成完成
+      // 那一步可能改变计数，那时上面已走 loadPage(true) 重算；这里只要同步摘要卡。
+      renderSummary();
       schedulePoll();
     }).catch(function () { schedulePoll(); });
   }
@@ -266,42 +345,54 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     }
   }
 
-  function load(reset) {
-    // 翻页需要上一页的加载完成；重置类请求（筛选/关键词/排序）立即发出，
+  function loadPage(reset) {
+    // 翻页需要上一页的加载完成；重置类请求（筛选/关键词/排序/清除）立即发出，
     // 用 seq 丢弃过期响应，保证数量与列表最终一致。
     if (!reset && S.busy) return;
+    if (reset) { S.page = 1; S.cursors = ['']; } // 切换筛选或排序后自动回到第一页
+    var page = S.page;
+    var cursor = S.cursors[page - 1] || '';
     S.busy = true;
-    if (reset) { S.cursor = ''; S.items = []; }
     var mySeq = ++S.seq;
-    P1.$('#libMore').disabled = true;
-    var url = buildUrl(pageSize(), S.cursor);
+    renderPager(); // 发出请求前先把翻页按钮置灰，避免连点
+    var url = buildUrl(pageSize(), cursor);
     P1.api(url).then(function (d) {
       if (mySeq !== S.seq) return; // 已有更新的请求，旧响应作废
       S.busy = false;
-      P1.$('#libMore').disabled = false;
       if (d.error) {
         P1.toast(d.error);
         // 与 .catch 一致：清理数量、网格与翻页状态，不留旧卡片与旧数量。
-        S.total = 0;
-        render(true, []);
+        S.total = 0; S.items = []; S.hasNext = false; S.cursors = ['']; S.page = 1;
+        render();
         return;
       }
-      var added = d.items || [];
-      S.items = reset ? added : S.items.concat(added);
-      S.cursor = d.next_cursor || '';
+      S.items = d.items || [];
+      S.total = typeof d.total === 'number' ? d.total : 0;
       S.counts = d.counts || S.counts;
-      if (typeof d.total === 'number') S.total = d.total;
-      render(reset, added);
+      if (typeof d.library_total === 'number') S.libraryTotal = d.library_total;
+      S.hasNext = !!d.next_cursor;
+      S.cursors[page] = d.next_cursor || '';
+      render();
       if (reset) P1.metric('library_open', { kind: S.filter });
       schedulePoll(); // 有「生成中」的卡片时自动轮询进度，无需手动刷新
     }).catch(function () {
       if (mySeq !== S.seq) return;
       S.busy = false;
-      P1.$('#libMore').disabled = false;
       P1.toast('笔记库没有加载出来，稍后再试。');
-      S.total = 0;
-      render(true, []);
+      S.total = 0; S.items = []; S.hasNext = false;
+      render();
     });
+  }
+
+  // 一键清除筛选：筛选恢复「全部」、清空搜索词，并回到第一页。
+  function clearFilters() {
+    S.filter = 'all';
+    S.q = '';
+    P1.$('#libSearch').value = '';
+    P1.$$('#libFilters .chip').forEach(function (chip) {
+      chip.classList.toggle('is-on', chip.getAttribute('data-lib-filter') === 'all');
+    });
+    loadPage(true);
   }
 
   P1.$('#libFilters').addEventListener('click', function (e) {
@@ -311,23 +402,33 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     P1.$$('#libFilters .chip').forEach(function (chip) {
       chip.classList.toggle('is-on', chip === button);
     });
-    load(true);
+    loadPage(true); // 切换筛选后自动回到第一页
   });
   P1.$('#libSort').addEventListener('change', function (e) {
     S.sort = e.target.value;
-    load(true);
+    loadPage(true); // 切换排序后自动回到第一页
   });
   // 输入/清空关键词：重新过滤列表并更新当前结果数量。
   P1.$('#libSearch').addEventListener('input', P1.debounce(function (e) {
     if (e.isComposing) return; // 输入法组字中不请求，等组词结束的 input 再过滤
     S.q = (e.target.value || '').trim();
-    load(true);
+    loadPage(true); // 搜索词变化后自动回到第一页
   }, 250));
-  P1.$('#libMore').addEventListener('click', function () { load(false); });
+  P1.$('#libClearFilters').addEventListener('click', clearFilters);
+  P1.$('#libPrev').addEventListener('click', function () {
+    if (S.busy || S.page <= 1) return;
+    S.page--;
+    loadPage(false);
+  });
+  P1.$('#libNext').addEventListener('click', function () {
+    if (S.busy || !S.hasNext) return;
+    S.page++;
+    loadPage(false);
+  });
 
   P1.$('#libGrid').innerHTML = '<div class="skeleton-card"></div>'
     + '<div class="skeleton-card"></div><div class="skeleton-card"></div>';
-  (P1.perfReady || Promise.resolve()).then(function () { load(true); });
+  (P1.perfReady || Promise.resolve()).then(function () { loadPage(true); });
 })();
 </script>
 </body>

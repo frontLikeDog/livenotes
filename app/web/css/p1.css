@@ -714,3 +714,25 @@ html[data-perf="lite"] .note-card:hover{transform:none;box-shadow:none}
 html[data-perf="lite"] .note-cover,
 html[data-perf="lite"] .note-hero{background-image:none!important}
 html[data-perf="lite"] .sp-spinner{border-top-color:var(--amber);opacity:.7}
+
+/* 笔记库固定摘要卡：翻页不消失；当前范围/时间/状态/排序/搜索词分行；共 N 条醒目；各筛选条数；当前页码；一键清除筛选 */
+.lib-summary{position:sticky;top:64px;z-index:5;margin:0 0 14px;padding:14px 16px;border-radius:14px;
+  border:1px solid var(--line,#2a2f3a);background:var(--panel,#151922);box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.lib-summary-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.lib-summary-total{font-size:18px;font-weight:700;letter-spacing:.01em;color:var(--fg,#e8ebf1);
+  background:var(--accent-soft,rgba(245,166,35,.14));border:1px solid var(--accent,#f5a623);
+  border-radius:999px;padding:4px 14px;white-space:nowrap}
+.lib-summary-page{font-size:13px;color:var(--muted,#9aa3b2);white-space:nowrap}
+.lib-summary-clear{margin-left:auto;white-space:nowrap}
+.lib-summary-clear:disabled{opacity:.45;cursor:not-allowed}
+.lib-summary-lines{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 18px;margin:0 0 10px}
+.lib-summary-line{display:flex;flex-direction:column;gap:2px;min-width:0}
+.lib-summary-line dt{font-size:12px;color:var(--muted,#9aa3b2);margin:0}
+.lib-summary-line dd{margin:0;font-size:14px;color:var(--fg,#e8ebf1);word-break:break-all;overflow-wrap:anywhere}
+.lib-summary-filters{display:flex;flex-wrap:wrap;gap:8px}
+.lib-summary-chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted,#9aa3b2);
+  border:1px solid var(--line,#2a2f3a);border-radius:999px;padding:3px 10px;background:transparent}
+.lib-summary-chip.is-on{color:var(--fg,#e8ebf1);border-color:var(--accent,#f5a623);background:var(--accent-soft,rgba(245,166,35,.14))}
+.lib-summary-chip-num{font-weight:700;color:var(--fg,#e8ebf1)}
+.library-more .page-indicator{font-size:13px;color:var(--muted,#9aa3b2);white-space:nowrap;padding:0 10px}
+.library-more{gap:10px}
