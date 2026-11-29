@@ -158,7 +158,7 @@ function liveTrafficTotals() {
 }
 
 /* 位置标签不是人名：与 app/voiceprint.py 的 GENERIC_NAMES 对齐。
-   改名前如果只是「嘉宾 / 运营」，就只算角色标注，不算认出这个人。 */
+   改名前如果只是「运营 / 听众 / 串场」，就只算行为标注，不算认出这个人。 */
 const GENERIC_RE = /^(主播|嘉宾|运营|说话人|未知|路人|观众|网友|连麦|有人|未识别|用户|SPK[_-]?\d+)$/i;
 const isGenericName = (name) => {
   const n = String(name == null ? '' : name).trim();
@@ -1236,7 +1236,8 @@ function annotStats() {
   return { list, total, green, amber, claimed, todo, pct, greenPct, amberPct, n: list.length };
 }
 function spkCls(kind, sp) {
-  if (sp && /^主播/.test(sp.label) &&
+  // 「第一个开口的人」用琥珀色，方便在长列表里找到开场那句。
+  if (sp && /第 1 位/.test(sp.label) &&
       (kind === 'confirmed' || kind === 'auto' || kind === 'role')) return 'host';
   return ({ confirmed: 'known', auto: 'auto', role: 'role', candidate: 'sus',
             unknown: 'unknown', rejected: 'rejected' })[kind] || 'unknown';
@@ -1465,9 +1466,9 @@ function openSpeakerPop(id, anchor) {
     '<span class="meta">' + fmtDur(x.seconds) + '</span></button>').join('');
   html += '<button class="pi pnew" data-new="1">＋ 新建人物…</button>' +
     '<div class="roles"><div class="lb">只标角色（不进声纹库，名字以后再补）</div>' +
-    '<div class="row"><button class="r" data-role="主播">主播</button>' +
-    '<button class="r" data-role="嘉宾">嘉宾</button>' +
-    '<button class="r" data-role="运营">运营</button></div></div>';
+    '<div class="row"><button class="r" data-role="运营">运营</button>' +
+    '<button class="r" data-role="听众">听众</button>' +
+    '<button class="r" data-role="串场">串场</button></div></div>';
   if (kind === 'candidate') {
     html += '<button class="pi danger" data-reject="1">不是这个人</button>';
   }
@@ -1543,7 +1544,8 @@ async function renameSpeaker(id, name) {
   if (!room || !room.session_id || !id || !n) return false;
   try {
     if (isGenericName(n)) {
-      // 主播 / 嘉宾 / 运营只是角色，不进人物底库。
+      // 「运营 / 听众 / 串场」只是行为标签，不进人物底库；也不再提供
+      // 「主播 / 嘉宾」——系统认不出谁是主播，给了按钮就是在假装认得。
       await post('/api/speakers/rename', {
         session_id: room.session_id, speaker_id: id, name: n,
       });
@@ -1580,7 +1582,7 @@ function promptSpeakerName(id) {
   openModal(
     '<h3>给这一簇起个名字</h3>' +
     '<p>改名会把这一簇的声纹注册进人物底库，下次这个人再开口就能被认出来。' +
-    '只想标角色就取消，在弹层里选「主播 / 嘉宾 / 运营」。</p>' +
+    '只想标行为就取消，在弹层里选「运营 / 听众 / 串场」。</p>' +
     '<input class="modal-input" id="spkName" maxlength="40" placeholder="真实姓名或常用昵称" value="' +
     esc(current) + '" autocomplete="off" spellcheck="false">' +
     '<div class="sheet-actions"><button class="btn" data-mclose>取消</button>' +
@@ -2368,13 +2370,16 @@ function wbSummaryHtml(payload, scope) {
 function wbCoachHtml() {
   const c = S.wb.coach;
   if (!c) {
-    return '<div class="sum-empty">还没有复盘。生成后会看主持 / 嘉宾的发言量、冷场和抢话。' +
+    return '<div class="sum-empty">还没有复盘。生成后会统计一位发言人的发言量、冷场和抢话。' +
       '<br><button class="btn sm" data-wb-gen="coach">开始复盘</button></div>';
   }
   const m = (label, val) => '<div class="metric"><b>' + esc(String(val)) + '</b><span>' + label + '</span></div>';
+  // 后端默认对象是「说话最多的那位」，接口里叫 subject；老字段 host 语义相同。
+  const sub = c.subject || c.host || {};
+  const subName = sub.who || sub.label || '主要发言人';
   let html = '<div class="coach-metrics">' +
-    m('主持发言', ((c.host && c.host.utterances) || 0) + ' 句') +
-    m('嘉宾发言', ((c.guest && c.guest.utterances) || 0) + ' 句') +
+    m(subName + ' 发言', (sub.utterances || 0) + ' 句') +
+    m('其他人发言', ((c.guest && c.guest.utterances) || 0) + ' 句') +
     m('冷场', ((c.cold && c.cold.count) || 0) + ' 次') +
     m('抢话', (c.switches || 0) + ' 次') + '</div>';
   if (c.overall) html += '<p class="sum-lead">' + esc(c.overall) + '</p>';
@@ -3921,7 +3926,7 @@ function renderPalette() {
   S.paletteActions = cmds.concat(hits);
   const list = $('#pList');
   if (!S.paletteActions.length) {
-    list.innerHTML = '<div class="p-empty">没有匹配的命令或笔记。试试主播名、关键词，或“收听”。</div>';
+    list.innerHTML = '<div class="p-empty">没有匹配的命令或笔记。试试房间名、关键词，或“收听”。</div>';
     return;
   }
   S.paletteIndex = clamp(S.paletteIndex, 0, S.paletteActions.length - 1);

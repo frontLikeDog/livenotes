@@ -36,7 +36,7 @@ def _readme(s: dict, audio_name: str, minutes_url: str = "") -> str:
         "",
         "- 妙记会重新转写一遍，术语和说话人可能与本包的 `transcript.srt` 不同；",
         "  需要精确文字时以 `transcript.srt` 为准。",
-        "- 音频含第三方主播原声，分享范围和有效期请按实际情况设置。",
+        "- 音频含第三方上麦者原声，分享范围和有效期请按实际情况设置。",
     ]
     if minutes_url:
         lines += ["", "已回填的妙记链接：%s" % minutes_url]

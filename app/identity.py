@@ -6,7 +6,7 @@
 
 1. 声纹/人工确认的人：用 ``persons.name``；
 2. 本场真实昵称（平台麦位名、人工改名）：原样展示，标「直播间昵称」；
-3. 只有位置/聚类标签：按首次发言顺序生成「本场第 N 位上麦者」。
+3. 只有位置/聚类标签：按首次发言顺序生成「第 N 位发言人」。
 
 关键边界：fallback **只存在于展示层**，不写进 ``claims.who``。``who`` 仍然
 只存可跨场比较的署名，否则两个同名陌生人会在人物档案里被合并。
@@ -20,20 +20,54 @@ import sqlite3
 # 位置/机器标签：这些不是名字，不能直接当「谁」展示。
 # 角色词只有「单独出现」或「后面只跟编号」才算位置标签：
 # 「主播小王」「主持人小美」是真实昵称，不能因为前缀是角色词就被吞掉；
-# 「嘉宾2」「说话人 3」「聚类标签 09」「SPK_02」仍然是机器标签。
+# 「第 2 位发言人」「嘉宾2」「说话人 3」「聚类标签 09」「SPK_02」都是机器标签。
 _POSITIONAL_RE = re.compile(
     r"^(?:主播|主持人|嘉宾|说话人|用户|观众|有人|未识别|连麦|路人|网友|运营|未知)"
     r"(?:\s*[0-9０-９]+)?$"
     r"|^(?:聚类标签|簇)\s*[0-9０-９]*$"
-    r"|^SPK[_-]?\d+$", re.I)
-_ROLE_LABELS = {"主播", "主持人"}
+    r"|^SPK[_-]?\d+$"
+    r"|^(?:本场)?第\s*[0-9０-９]+\s*位(?:发言人|上麦者)$", re.I)
+# 老数据里的「主播/主持人」是位置标签，不是身份：展示时一律改称「第 N 位发言人」，
+# 产品里不再出现「谁是主播」这个判断。
+
+#: 位置标签的统一叫法。数字是**首次上麦**的顺序，不是发言量排名。
+SPEAKER_SLOT = "第 %d 位发言人"
+#: 位置标签里的槽位号：新标签「第 3 位发言人」、老兜底「本场第 3 位上麦者」，
+#: 也包括展示层拼出来的「第 3 位发言人 · 阿哲」。取不到返回 0。
+_SLOT_RE = re.compile(
+    r"(?:^|·)\s*(?:本场)?第\s*([0-9０-９]+)\s*位(?:发言人|上麦者)\s*(?=·|$)")
+
+
+def _full_int(digits: str) -> int:
+    """全角/半角数字都收；「第 ０３ 位」按 3 算。"""
+    return int("".join(chr(ord(c) - 0xFEE0) if "０" <= c <= "９" else c
+                       for c in digits))
+
+
+def speaker_slot(n: int) -> str:
+    """第 N 位发言人的展示名（N 从 1 开始，按首次上麦顺序）。"""
+    try:
+        i = int(n)
+    except (TypeError, ValueError):
+        return ""
+    return SPEAKER_SLOT % i if i > 0 else ""
+
+
+def slot_number(label: object) -> int:
+    """从「本场第 3 位上麦者」「第 2 位发言人」「第 2 位发言人 · 老王」里取槽位号。
+
+    取不到返回 0。只认第 N 位这种写法：「嘉宾1」是发言量排名，不是上麦顺序，
+    故意不映射——宁可让老标签落到按时间重算的槽位，也不搬错一个人。
+    """
+    m = _SLOT_RE.search(str(label or "").strip())
+    return _full_int(m.group(1)) if m else 0
 
 SOURCE_LABELS = {
     "confirmed": "已确认",
     "auto": "声纹识别",
     "candidate": "疑似",
     "nickname": "直播间昵称",
-    "role": "角色",
+    "role": "本场编号",       # 老数据里的「主播/主持人」不当作身份，按槽位显示
     "session": "本场编号",
     "name": "本场署名",
     "shared": "",
@@ -51,31 +85,32 @@ def is_positional(label: str) -> bool:
 
 
 def clean_name(label: object) -> tuple[str, str]:
-    """公开的标签清理：返回 (可展示的昵称, nickname|role|session)。
+    """公开的标签清理：返回 (可展示的昵称, nickname|session)。
 
-    位置标签返回 ``("", "role"/"session")``，调用方应改用本场编号兜底；
+    位置标签返回 ``("", "session")``，调用方应改用本场槽位兜底；
     只有 ``nickname`` 才是可以落到 ``claims.who`` 的署名。
     """
     return _clean_label(label)
 
 
 def _clean_label(label: object) -> tuple[str, str]:
-    """把 ``主播 · 阿哲（疑似）`` 拆成可展示的昵称与来源。"""
+    """把 ``第 2 位发言人 · 阿哲（疑似）`` 拆成可展示的昵称与来源。
+
+    老数据里的 ``主播 · 阿哲`` 走同一条路：位置段剥掉，人名留下。
+    """
     text = str(label or "").strip()
     if not text:
         return "", ""
     text = re.sub(r"（疑似）$", "", text).strip()
     if "·" in text:
         parts = [p.strip() for p in text.split("·") if p.strip()]
-        # 只剥掉开头的角色段（「主播 · 阿哲」）；昵称里的「·」是名字的一部分，
-        # 「阿哲·每晚8点」截成「每晚8点」会让两个人跨场合并。也绝不取最后一段。
+        # 只剥掉开头的位置段（「第 2 位发言人 · 阿哲」）；昵称里的「·」是名字的
+        # 一部分，「阿哲·每晚8点」截成「每晚8点」会让两个人跨场合并。绝不取最后一段。
         while len(parts) > 1 and is_positional(parts[0]):
             parts.pop(0)
         if not parts:
             return "", ""
         joined = "·".join(parts)
-        if joined in _ROLE_LABELS:
-            return joined, "role"
         if is_positional(joined) or re.fullmatch(r"[0-9０-９]+", joined):
             return "", "session"
         return joined, "nickname"
@@ -83,7 +118,7 @@ def _clean_label(label: object) -> tuple[str, str]:
         # 裸数字也是麦位编号（LLM 有时直接给 "3"），不能当跨场署名。
         return "", "session"
     if is_positional(text):
-        return (text, "role") if text in _ROLE_LABELS else ("", "session")
+        return "", "session"
     return text, "nickname"
 
 
@@ -119,16 +154,20 @@ def roster(conn: sqlite3.Connection, sid: str) -> dict:
                 label, label_kind = alt, alt_kind
         person_name = str(row["person_name"] or "").strip()
         state = str(row["person_state"] or "")
+        # 槽位号：老数据里已经写进标签的「第 N 位」沿用，否则按首次发言顺序。
+        # 沿用是为了让已经落库的 claims/总结按同一个编号接回去。
+        slot = (slot_number(row["display_name"]) or slot_number(row["speaker_label"])
+                or i)
         if person_name and state in ("auto", "confirmed"):
             who, source = person_name, state
         elif person_name and state == "cand":
             who, source = person_name + "（疑似）", "candidate"
         elif label_kind == "nickname":
             who, source = label, "nickname"
-        elif label_kind == "role":
-            who, source = label, "role"
         else:
-            who, source = "本场第 %d 位上麦者" % i, "session"
+            # 位置标签（新写的「第 N 位发言人」与老数据里的「主播/嘉宾1」）
+            # 一律按首次上麦顺序叫；产品里不再有「谁是主播」这个判断。
+            who, source = speaker_slot(slot), "session"
         entry = {
             "speaker_id": speaker_id,
             "who": who,
@@ -142,6 +181,7 @@ def roster(conn: sqlite3.Connection, sid: str) -> dict:
             "n_utterances": int(row["n_utterances"] or 0),
             "seconds": float(row["seconds"] or 0.0),
             "ordinal": i,
+            "slot": slot,
         }
         entries.append(entry)
         if speaker_id:
@@ -152,6 +192,10 @@ def roster(conn: sqlite3.Connection, sid: str) -> dict:
             text = str(raw or "").strip()
             if text:
                 by_label.setdefault(text, entry)
+        # 同一场里换过槽位写法（老库「本场第 N 位」、新库「第 N 位发言人」）时，
+        # 两种写法都要能落到人；否则旧总结会退化成「本场共同讨论」。
+        for alias in (speaker_slot(slot), "本场第 %d 位上麦者" % slot):
+            by_label.setdefault(alias, entry)
     return {"entries": entries, "by_id": by_id, "by_label": by_label}
 
 

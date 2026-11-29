@@ -148,8 +148,9 @@ def test_import_package_roundtrip(db, tmp_path, monkeypatch):
     assert [r["text"] for r in rows][:2] == [
         "欢迎来到直播间，今晚聊账号风控", "我先说结论：新号别急着投流"]
     roster = identity.roster(db, new_sid)
-    who = {r["label"] for r in roster["entries"]}
-    assert who == {"主播", "阿哲", "小北"}
+    who = {r["who"] for r in roster["entries"]}
+    # 「主播」这种角色占位不是身份：导入后按本场编号显示，真人名保留。
+    assert who == {"第 1 位发言人", "阿哲", "小北"}
     warnings = store.get_meta(db, new_sid)["session"]["warnings"]
     assert any("没有保存声纹" in w for w in warnings)
     assert out["has_audio"] is False

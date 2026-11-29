@@ -60,7 +60,9 @@ FIELD_DEFS: list[dict[str, Any]] = [
     {"field_name": "房间", "type": 1},
     {"field_name": "形态", "type": 3,
      "options": ["单人", "圆桌", "问答"]},
-    {"field_name": "主持", "type": 1},
+    # 不再是「主持」：系统不认识主持，那列填的是按发言量挑的人，会误导读者。
+    # 新建的表直接叫「主要发言人」，填的是真人名或本场「第 N 位发言人」。
+    {"field_name": "主要发言人", "type": 1},
     {"field_name": "上麦人数", "type": 2},
     {"field_name": "时长分钟", "type": 2},
     {"field_name": "一句话", "type": 1},
@@ -712,6 +714,11 @@ def _find_table(client, app_token: str, table_name: str = TABLE_NAME) -> str:
     return ""
 
 
+#: 改名过的列：老表里叫旧名字，按新名字补列会把同一件事拆成两列。
+#: 只对老「主持」列做这件事——那一列的语义变了（按发言量挑的人 → 主要发言人）。
+_RENAMED_FIELDS = {"主持": "主要发言人"}
+
+
 def _ensure_fields(client, app_token: str, table_id: str,
                    field_defs: list[dict[str, Any]] | None = None) -> str:
     """老表补字段：用户在飞书里删了某列，发布不该静默丢这一列。"""
@@ -723,8 +730,29 @@ def _ensure_fields(client, app_token: str, table_id: str,
         feishu_http.obj(app_token=app_token, table_id=table_id, page_size=100))
     if not resp.success():
         return "读多维表格字段失败：" + _err(resp)
-    names = {str(getattr(f, "field_name", ""))
-             for f in (getattr(resp.data, "items", None) or [])}
+    items = getattr(resp.data, "items", None) or []
+    names = {str(getattr(f, "field_name", "")) for f in items}
+    # 老表里还留着「主持」列：原地改名，和已有记录一起迁移，而不是并排列出两列。
+    # 改名失败不算致命：新列照样会补上，只是老表会同时有旧列（值不再写入）。
+    for old, new in _RENAMED_FIELDS.items():
+        if old not in names or new in names:
+            continue
+        fid = str(getattr(next(f for f in items
+                               if str(getattr(f, "field_name", "")) == old),
+                          "field_id", "") or "")
+        if not fid:
+            continue
+        try:
+            body = feishu_http.obj(field_name=new, type=1, property=None)
+            resp2 = client.bitable.v1.app_table_field.update(
+                feishu_http.obj(app_token=app_token, table_id=table_id,
+                                field_id=fid, request_body=body))
+        except Exception:
+            resp2 = None
+        if resp2 is not None and resp2.success():
+            names.discard(old)
+            names.add(new)
+            logs.log_event("feishu.base_field_renamed", field=old, to=new)
     no_attach = key in _NO_ATTACH
     for spec in defs:
         if spec["field_name"] in names:
@@ -884,7 +912,9 @@ def _record_fields(doc: dict, doc_ok: bool, doc_url: str,
         "标题": doc.get("base_title") or doc.get("title") or "",
         "房间": doc.get("room_name") or "",
         "形态": doc.get("shape") or "",
-        "主持": doc.get("host") or "",
+        # 「主要发言人」是这一场谁（真人名 / 「第 N 位发言人」），不是「主持」。
+        # 老表里还有「主持」列的，由 _ensure_fields 当成废弃列处理（见下面）。
+        "主要发言人": doc.get("lead") or "",
         "上麦人数": int((doc.get("counts") or {}).get("speakers") or 0),
         "时长分钟": int(round(float(doc.get("duration_s") or 0) / 60)),
         "一句话": str(doc.get("overview") or "")[:500],
@@ -1029,7 +1059,7 @@ def _persons_map(conn: sqlite3.Connection, person_ids: set[str]) -> dict[str, st
 
 def _claim_who(row: dict, persons_map: dict[str, str], roster_map: dict) -> str:
     """观点表「谁」显示名：person_id 查 persons.name；否则 claims.who；
-    未命名退回本场槽位名「本场第 N 位上麦者」，宁可显示槽位名也不要猜。
+    未命名退回本场槽位名「第 N 位发言人」，宁可显示槽位名也不要猜。
     """
     pid = str(row.get("person_id") or "").strip()
     if pid and persons_map.get(pid):

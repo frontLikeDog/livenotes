@@ -152,7 +152,7 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     var foot = document.createElement('span');
     foot.className = 'note-foot';
     var avatar = document.createElement('span');
-    var name = item.streamer || '本机记录';
+    var name = item.streamer || '本机记录';   // 可以是「第 N 位发言人」，不再是主播名
     avatar.className = 'mini-avatar ' + P1.tone(name);
     avatar.setAttribute('aria-hidden', 'true');
     avatar.textContent = P1.initial(name);

@@ -635,7 +635,7 @@ def test_ensure_transcript_writes_header_and_skips_when_unchanged(db):
     assert out["token"] == "ft_all"
     assert out["text"].startswith("# 2026-11-25 21:30 ·「周三复盘」")
     assert "场次：S36" in out["text"]
-    assert "[00:00:00] 主播：明年 OPC 会被平台收紧" in out["text"]
+    assert "[00:00:00] 第 1 位发言人：明年 OPC 会被平台收紧" in out["text"]
     body = bot.client.file.all_calls[0]
     assert body.file_name.endswith(".txt")
     assert body.parent_node == "fld_session"

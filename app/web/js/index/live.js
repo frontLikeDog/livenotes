@@ -116,7 +116,7 @@ async function liveStart(){
     at[0].onended=()=>{if(L.active)liveStop()};
     $('#lpList').innerHTML=L.captureOnly
       ? '<div class="ws-empty">仅采集模式：只录音，不生成字幕。<br>结束后可在「回放」里听这段录音。</div>'
-      : '<div class="ws-empty">等待说话…<br>主播开口后约 1 秒出字</div>';
+      : '<div class="ws-empty">等待说话…<br>有人开口后约 1 秒出字</div>';
     $('#lpSpeakers').innerHTML='';$('#wsMarks').innerHTML='';$('#wsErr').textContent='';
     $('#lpStats').textContent='—';$('#lpTimer').textContent='00:00:00';$('#wsRatio').innerHTML='';
     L.paused=false;L.pauseAt=0;L.pausePending=false;L.marks=[];L.font=14;

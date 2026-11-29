@@ -6,7 +6,7 @@ import { renderList } from './list.js';
 import { setPlayhead } from './player.js';
 async function coach(){
   if(!S.session)return;
-  $('#sumBody').innerHTML='<div class="empty">正在计算主播画像…</div>';
+  $('#sumBody').innerHTML='<div class="empty">正在计算发言人画像…</div>';
   try{const d=await api('/api/coach?session_id='+encodeURIComponent(S.session));renderCoach(d)}
   catch(e){$('#sumBody').innerHTML=`<div class="empty">生成失败：${esc(e.message)}</div>`}
 }
@@ -28,10 +28,12 @@ async function paintCross(){
 }
 function renderCoach(d){
   if(d.error){$('#sumBody').innerHTML=`<div class="empty">${esc(d.error)}</div>`;return}
-  const host=d.host||{},guest=d.guest||{},g=d.grade||'C';
+  // 后端把「默认分析对象」放在 subject 里（who 是本场称呼），老接口的
+  // host 语义相同，两处都兼容。
+  const sub=d.subject||d.host||{},guest=d.guest||{},g=d.grade||'C';
   const gcol=g==='A'?'A':g==='B'?'B':'C';
   const tiles=[['总评',Math.round((d.overall||0)*100)+' 分'],['逐字覆盖率',Math.round((d.coverage||0)*100)+'%'],
-    ['主播发言',((host.seconds||0)/60).toFixed(1)+' 分'],['嘉宾发言',((guest.seconds||0)/60).toFixed(1)+' 分'],
+    ['TA 的发言',((sub.seconds||0)/60).toFixed(1)+' 分'],['其他人发言',((guest.seconds||0)/60).toFixed(1)+' 分'],
     ['换手',(d.switches||0)+' 次'],['口癖',(d.fillers||0)+' 次']];
   const dims=(d.dimensions||[]).map(x=>{
     const pct=Math.round((x.score||0)*100),col=x.score>=.7?'var(--ok)':x.score>=.4?'#d48806':'var(--danger)';
@@ -45,7 +47,8 @@ function renderCoach(d){
     ||'<div class="empty" style="padding:18px">没有命中话术词表</div>';
   $('#sumBody').innerHTML=`
     <div class="coach-h"><div class="grade ${gcol}">${g}</div>
-      <div class="who"><b>主播：${esc(host.label||'未识别')}</b><br>${host.utterances||0} 句 · ${host.chars||0} 字 · 自动识别，可左侧改名校正</div></div>
+      <div class="who"><b>${esc(sub.who||sub.label||'未命名')}</b><br>${sub.utterances||0} 句 · ${sub.chars||0} 字
+        · ${esc((d.subject||{}).reason||'默认分析本场说话最多的一位')}</div></div>
     <div class="stats">${tiles.map(t=>`<span class="stat"><b>${esc(t[1])}</b> ${esc(t[0])}</span>`).join('')}</div>
     <div class="sec-t" style="padding:0 12px 6px">维度（条越长越好，点时间码回听原文）</div>
     ${dims}

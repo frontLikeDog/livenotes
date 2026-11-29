@@ -198,7 +198,8 @@
     y += 26;
     ctx.font = mono(21);
     ctx.fillStyle = '#9AA4B0';
-    var who = q.who || S.data.streamer || '主播';
+    // 署名只写本场称呼（真人名或「第 N 位发言人」），不再兜底成「主播」。
+    var who = q.who || S.data.streamer || '一位发言者';
     ctx.fillText('— ' + who + (q.t ? ' · ' + fmt(q.t) : ''), 132, y);
     if (S.data.summary.overview) {
       drawText(ctx, S.data.summary.overview, 96, H - 420, {

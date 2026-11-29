@@ -1100,13 +1100,11 @@ def structured(result: dict, conn=None) -> dict:
         sessions.append(row)
         days.setdefault(row["day"], []).append(row)
     if conn is not None:
-        # 主播名取本场说话时长最长的人；只为了周报展示，取不到就留空。
+        # 「谁」这一行：真人名，否则「第 N 位发言人」。不用「主播」——
+        # 周报是在替系统宣称身份，而它只能按发言量猜。
         for row in sessions:
             try:
-                r = conn.execute(
-                    "SELECT display_name FROM speakers WHERE session_id=? "
-                    "ORDER BY speaker_id LIMIT 1", (row["session_id"],)).fetchone()
-                row["streamer"] = str((r or {})["display_name"] or "") if r else ""
+                row["streamer"] = store._session_who(conn, row["session_id"])
             except Exception:
                 pass
     narrative = result.get("narrative") or {}

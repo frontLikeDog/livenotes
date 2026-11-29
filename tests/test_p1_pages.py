@@ -217,13 +217,15 @@ def test_library_cards_keyword_matches_card_fields_and_note_units(http_base, db)
 
     base = _json(http_base, "/api/library/cards?limit=24")
     card = base["items"][0]
-    # 卡片展示的字段都要能搜到：标题 / 主播 / 概述 / 主题
+    # 卡片展示的字段都要能搜到：标题 / 说话人 / 概述 / 主题
     for kw, expect in [(card["title"], 1), (card["streamer"] or card["title"], 1)]:
         assert total(kw) == expect, kw
     assert total("选品专场") == 1          # summary session_title
     assert total("原始标题") == 1          # session title
     assert total("复购策略") == 1          # summary overview
-    assert total("阿哲") == 1              # host_speaker 主播名
+    # 旧 payload 里的 host_speaker 不再当身份展示；搜说话人走 speakers 表。
+    # 这场没有 speakers 行，所以卡片上显示的是空（不是「阿哲」）。
+    assert total("阿哲") == 0
     assert total("复购") == 1              # topics
     assert total("zzz-not-exist") == 0
 
