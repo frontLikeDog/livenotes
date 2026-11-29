@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
-"""场次形态与场内角色：单人输出 / 圆桌讨论 / 问答厅，以及「谁在主持」。
+"""场次形态与场内角色：单人输出 / 圆桌讨论 / 问答厅，以及「谁在串场」。
 
 为什么单独一层：语音厅里「话最多的人」不等于「主持」——主持只做暖场和点名，
 内容在轮流上麦的十几个人身上。沿用「发言时长第一 = 主播」会把一场圆桌读成
 一个人的独白（见 docs/41 §1）。这里只用规则和已有分类标签，0 token、可复现；
 判错了顶多影响分组视图和默认标签，不会污染总结与证据。
+
+注意边界：这里的「角色」是**行为位**（串场/主要发言/提问/上麦），不是身份。
+系统不知道谁是主播，也不该替用户认；展示时一律用「第 N 位发言人」这种位置称呼。
 
 输入行只需要 ``speaker_id / speaker_label / t_start / t_end / category``，
 按时间升序；``overlap=1`` 的行（多人重叠、未转写）直接跳过。
@@ -31,8 +34,10 @@ ROLE_ASKER = "asker"
 ROLE_GUEST = "guest"
 
 ROLE_LABEL = {
-    ROLE_HOST: "主持",
-    ROLE_SPEAKER: "主讲",
+    # 这里的词只描述「这一场里 TA 主要干了什么」（串场 / 输出内容 / 提问 / 上麦），
+    # 不是身份：系统不认识谁是主播、谁是主持，所以不用「主播」这两个字。
+    ROLE_HOST: "串场",
+    ROLE_SPEAKER: "主要发言",
     ROLE_ASKER: "提问",
     ROLE_GUEST: "上麦",
 }
@@ -142,7 +147,7 @@ def summarize(rows: list[dict], duration_s: float = 0.0) -> dict[str, Any]:
         kind = SHAPE_QA
     elif top_share >= SINGLE_SHARE:
         kind = SHAPE_SINGLE
-        host_id = top                     # 单人场里输出内容的人就是这场的主播
+        host_id = top                     # 单人场：输出内容的那位就是串场位（形式上的组合需要）
     else:
         kind = SHAPE_ROUNDTABLE
 
@@ -176,7 +181,8 @@ def summarize(rows: list[dict], duration_s: float = 0.0) -> dict[str, Any]:
             "本场识别到 %d 位说话人，已达到实时区分上限：同时说话的部分会被并入"
             "其他说话人，可在逐字稿里「重新分人」再校对。" % len(order))
     if kind == SHAPE_ROUNDTABLE and not host_id:
-        caveats.append("没有识别出主持人（控场话术太少），按发言量列出了前几位主讲。")
+        caveats.append("没找到明显的串场人（控场话术太少），按发言量列出了几位主要发言者；"
+                       "这不影响谁说了什么，只是分组顺序。")
 
     return {
         "kind": kind, "label": SHAPE_LABEL[kind],

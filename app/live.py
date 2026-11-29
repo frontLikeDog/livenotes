@@ -287,7 +287,7 @@ class Clusters:
                 c = 0.7 * self.cent[best_i] + 0.3 * emb
                 self.cent[best_i] = c / (float(self.np.linalg.norm(c)) or 1.0)
             return self.ids[best_i]
-        # 短片段不新开簇：宁可暂时并到最近的人，也不要凭空多一个"嘉宾"
+        # 短片段不新开簇：宁可暂时并到最近的人，也不要凭空多出一个说话人
         if len(self.ids) < self.max_n and duration >= SPK_NEW_MIN_SECONDS:
             return self._new(emb)
         return self.ids[best_i]
@@ -342,6 +342,27 @@ class Clusters:
 
 
 # ------------------------------------------------------------------ 会话
+
+def _sticky_slots(sticky: dict[str, int] | None, live_ids: list[str]) -> dict[str, int]:
+    """给每个活着的簇分配「第 N 位」的号：先到先得，号码一旦发出就不回收。
+
+    人工合并（``Clusters.retire``）之后，源簇的号空出来也不能让给别人——
+    否则本来叫「第 3 位发言人」的人会因为别人被合并而变成「第 2 位」，
+    之前推给飞书/前端的字幕就对不上了。空出来的号直接跳过。
+    """
+    used = set(sticky.values()) if sticky else set()
+    out: dict[str, int] = {}
+    nxt = 1
+    for sid in live_ids:
+        if sticky and sid in sticky:
+            out[sid] = sticky[sid]
+            continue
+        while nxt in used:
+            nxt += 1
+        out[sid] = nxt
+        used.add(nxt)
+    return out
+
 
 def _resolve_live_hints(info: dict, prev: dict, manual: dict, *,
                         auto_score: float, auto_raw: float,
@@ -399,7 +420,7 @@ def _resolve_live_hints(info: dict, prev: dict, manual: dict, *,
 
 
 def _push_label(ev: dict) -> str:
-    """飞书卡片上的说话人：人名 / 人名（疑似 0.68） / 嘉宾1（识别中）。"""
+    """飞书卡片上的说话人：人名 / 人名（疑似 0.68） / 第 2 位发言人（识别中）。"""
     label = str(ev.get("speaker_label") or "未识别说话人")
     state = str(ev.get("speaker_state") or "")
     if state == "cand":
@@ -440,7 +461,7 @@ class LiveSession:
         self.speech_s = 0.0            # VAD 判定为人声的时长（用于区分"没识别"和"本来就没人说话"）
         # 仅采集没有 VAD：用「非全零音频」的累计时长代替，运维据此判断这段录音有没有内容。
         self.audible_s = 0.0
-        # 连续「数字静音」的时长：波形恰好全零，不是"主播安静"。抖音下播后
+        # 连续「数字静音」的时长：波形恰好全零，不是"没人说话"。抖音下播后
         # CDN 还挂着连接照推静音帧时，块一直在到、断流看门狗永远不响，只有它
         # 能看出这一场其实已经没声音了。有声（RMS ≥ LIVE_ZERO_RMS）就清零。
         self.zero_s = 0.0
@@ -464,14 +485,14 @@ class LiveSession:
         self.utts: list[dict] = []
         self.clusters: Clusters | None = None
         self.labels: dict[str, str] = {}
-        self.pos_labels: dict[str, str] = {}   # 位置标签（主播/嘉宾N），飞书兜底用
+        self.pos_labels: dict[str, str] = {}   # 位置标签（第 N 位发言人），飞书兜底用
+        self._slots: dict[str, int] = {}       # 簇 -> 本场编号（发出后不回收）
         self.manual: dict[str, str] = {}
         self.person_hint: dict[str, dict] = {}  # 直播中的疑似认人（只展示，不写底库）
         self.rejected: set[str] = set()         # 直播中点了「不是他」的簇，别再自动认
         self._hint_at = 0.0                    # 上次疑似比对的时间（monotonic）
         self._hint_lock = threading.Lock()      # 定时器和语音线程都可能刷新
         self._hint_thread: threading.Thread | None = None
-        self.host_id: str | None = None
         self.recluster: dict | None = None   # 结束后全场重聚类的结果摘要
         self.spool = AUDIO_DIR / (self.id + ".pcm")
         self.audio_path: Path | None = None
@@ -1341,7 +1362,7 @@ class LiveSession:
         self.person_hint = {k: v for k, v in hints.items() if k not in self.rejected}
 
     def _refresh_labels(self, conn, new_spk: str | None = None) -> str:
-        """按累计发言时长给簇命名；有滞回，避免嘉宾话多时主播/嘉宾来回跳。
+        """按首次上麦顺序给簇编号（「第 N 位发言人」），只在编号变化时写库。
 
         标签计算在会话锁里完成，数据库改名放到锁外：status() 每几百毫秒就读一次，
         不能让一次 relabel 卡住它。
@@ -1367,30 +1388,22 @@ class LiveSession:
         return label
 
     def _labels_locked(self, new_spk: str | None = None) -> tuple[list[tuple[str, str]], str]:
-        """调用者必须持有 self.lock。返回 (需要改库的标签, 当前说话人的显示名)。"""
-        order = self.clusters.order()
-        if not order:
+        """调用者必须持有 self.lock。返回 (需要改库的标签, 当前说话人的显示名)。
+
+        标签只有一种：按**首次上麦顺序**编的「第 N 位发言人」。语音厅里没有谁
+        「是主播」这回事——按发言时长把话最多的人贴成「主播」，主语就错了，
+        读者会把一场十几人的讨论读成一个人的独白（docs/41 §1.1）。
+        编号在簇创建时定死（``Clusters.ids`` 只增不删），所以同一个人在同一场里
+        永远是同一个「第 N 位」，不会因为别人话变多就换号。
+        """
+        live_ids = [s for s in self.clusters.ids if s not in self.clusters.retired]
+        if not live_ids:
             return [], "说话人"
-        if self.host_id is None:
-            self.host_id = order[0]
-        elif len(order) > 1:
-            cur = self.clusters.seconds.get(self.host_id, 0.0)
-            top = self.clusters.seconds.get(order[0], 0.0)
-            if order[0] != self.host_id and top > max(cur * 1.6, cur + 20):
-                self.host_id = order[0]
-        auto: dict[str, str] = {}
-        if len(order) >= 2:
-            auto[self.host_id] = "主播"
-            n = 0
-            for sid in order:
-                if sid == self.host_id:
-                    continue
-                n += 1
-                auto[sid] = "嘉宾" if n == 1 else "嘉宾%d" % n
-        else:
-            # 只有一个人说话时，大概率就是主播本人；太短则先不急着下结论
-            only = order[0]
-            auto[only] = "主播" if self.clusters.seconds.get(only, 0) >= 10 else "说话人1"
+        # 编号按簇创建顺序（就是本场开口顺序）定死，不看发言量；人工合并后
+        # 退役的源簇也要占住自己的号，否则后面的人会往前挪一位、跟历史字幕对不上。
+        slots = _sticky_slots(self._slots, live_ids)
+        self._slots = dict(slots)
+        auto: dict[str, str] = {sid: identity.speaker_slot(n) for sid, n in slots.items()}
         auto.update(self.manual)
         self.pos_labels = dict(auto)             # 位置标签：飞书兜底用，不含疑似名字
         # 复制一份再遍历：person_hint 会被 HTTP 线程的"改名/不是他"改，边遍历边改会抛
@@ -1532,7 +1545,7 @@ class LiveSession:
                 "level": round(self.level, 5),
                 "idle_s": round(max(0.0, self.total_samples / SAMPLE_RATE - self.last_speech_s), 1),
                 # 连续全零音频的时长：流没断但内容已经空了。和 idle_s（没人声）是
-                # 两件事——主播安静坐着有底噪，idle_s 会涨而 zero_s 一直是 0。
+                # 两件事——有人安静坐着也有底噪，idle_s 会涨而 zero_s 一直是 0。
                 "zero_s": round(min(self.zero_s, self.total_samples / SAMPLE_RATE), 1),
                 "last_chunk_at": self.last_chunk_at or None,
                 "last_chunk_ago_s": round(max(0.0, time.monotonic() - self._last_chunk_mono), 1)
@@ -2192,7 +2205,7 @@ def audio_window(sid: str, *, seconds: float | None = None,
 def stalled_sessions(idle_s: float, now: float | None = None) -> list[dict]:
     """还在 running、但已经 idle_s 秒没收到音频块的场次。
 
-    看的是 last_chunk（采集页真发来一块的时刻），不是 last_speech：主播安静地坐着、
+    看的是 last_chunk（采集页真发来一块的时刻），不是 last_speech：有人安静地坐着、
     流还在推的时候 idle_s 会一直涨，那不是断流。采集页每 256ms 推一块（静音也推），
     所以「一块都没到」只可能是链路断了。
 

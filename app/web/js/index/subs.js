@@ -83,7 +83,7 @@ function openSpeakerMenu(ev,u){
       const spk=el.dataset.spk;
       closeSpeakerMenu();
       if(spk==='__new__'){
-        askText({title:'新建说话人',desc:'给这个人起个名字，这句话会归到他名下。',value:'',placeholder:'例如：嘉宾小林'})
+        askText({title:'新建说话人',desc:'给这个人起个名字，这句话会归到他名下。',value:'',placeholder:'例如：小林'})
           .then(function(name){ if(name&&name.trim()) doReassign(u,'__new__',name.trim()) });
         return;
       }
@@ -127,7 +127,7 @@ function paintSubs(partial){
   const keepTop=atBottom?null:el.scrollTop;
   el.innerHTML=rows.join('')||(L.captureOnly
     ?'<div class="ws-empty">仅采集模式：只录音，不生成字幕。<br>结束后可在「回放」里听这段录音。</div>'
-    :'<div class="ws-empty">等待说话…<br>主播开口后约 1 秒出字</div>');
+    :'<div class="ws-empty">等待说话…<br>有人开口后约 1 秒出字</div>');
   $$('#lpList .lp-s').forEach(function(el){
     el.onclick=function(ev){
       ev.stopPropagation();
@@ -216,7 +216,7 @@ function renderLive(d){
     const nm=spName(p);
     const no=(p.person_state==='cand'||p.person_state==='auto')
       ?`<b class="ws-no" data-no="${esc(p.speaker_id)}" title="不是他：只清掉这次判断，不写底库、不注册">×</b>`:'';
-    return `<span class="chip" data-spk="${esc(p.speaker_id)}" data-label="${esc(nm)}" title="点一下改成真实身份（如 主播小A / 嘉宾林总）${sc}"><i class="dot" style="background:${spkColor(p.speaker_id)}"></i>${esc(nm)}${q} ${fmt(p.seconds).replace(/^00:/,'')} · ${p.count}句${no}</span>`;
+    return `<span class="chip" data-spk="${esc(p.speaker_id)}" data-label="${esc(nm)}" title="点一下改成真实昵称（如 小A / 林总）${sc}"><i class="dot" style="background:${spkColor(p.speaker_id)}"></i>${esc(nm)}${q} ${fmt(p.seconds).replace(/^00:/,'')} · ${p.count}句${no}</span>`;
   }).join('');
   $$('#lpSpeakers .chip').forEach(e=>e.onclick=()=>wsRename(e.dataset.spk,e.dataset.label));
   $$('#lpSpeakers .ws-no').forEach(e=>e.onclick=(ev)=>{ev.stopPropagation();wsRejectHint(e.dataset.no)});

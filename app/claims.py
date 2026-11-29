@@ -185,7 +185,7 @@ def extract(conn: sqlite3.Connection, sid: str) -> list[dict]:
             continue
         raw_who = str(p.get("claim_speaker") or "").strip()
         # 「嘉宾1 / 聚类标签 09 / 主播」是本场占位，不配跨场署名；落库为空，
-        # 展示时再由 identity 兜底成「本场第 N 位上麦者」。
+        # 展示时再由 identity 兜底成「第 N 位发言人」。
         who, who_kind = identity.clean_name(raw_who)
         if who_kind != "nickname":
             who = ""

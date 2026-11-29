@@ -527,7 +527,8 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     var shape = data.shape || {};
     var rows = [
       ['来源', P1.sourceName(session.source_mode)],
-      [shape.kind === 'single' ? '主播' : '主持', data.host || data.streamer || '未识别'],
+      // 不写「主播/主持」：系统只能按发言量挑一个人，不等于认出了身份。
+      ['主要发言人', data.streamer || '未命名'],
       ['形态', (shape.label || '')
         + (shape.kind && shape.kind !== 'single' && shape.speaker_count
           ? ' · ' + shape.speaker_count + ' 位' : '')],
@@ -583,13 +584,13 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     var meta = P1.$('#noteMeta');
     meta.innerHTML = '';
     var shape = data.shape || {};
-    var who = data.host || data.streamer || '';
+    var who = data.streamer || '';
     var bits = [
       P1.fmtStamp(session.started_at),
       P1.durText(session.duration_s),
       shape.label && shape.kind !== 'single'
         ? shape.label + ' · ' + (data.speakers || []).length + ' 位'
-        : (who || '未识别主播'),
+        : (who || '未命名场次'),
       (data.speakers || []).length + ' 位说话人',
       P1.noteState(data.note_state, data.progress).label
     ];

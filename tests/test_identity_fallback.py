@@ -3,7 +3,7 @@
 
 不测「猜名字」——只测展示层：
 1. 有直播间昵称就用昵称，标来源；
-2. 只有聚类/位置标签时，用按首次发言排序的「本场第 N 位上麦者」；
+2. 只有聚类/位置标签时，用按本场第一次开口先后排的「第 N 位发言人」；
 3. 兜底名不进 ``claims.who``，所以不会把两个陌生人跨场合并。
 """
 from __future__ import annotations
@@ -130,13 +130,14 @@ def test_roster_uses_nickname_role_then_session_number(db):
     sid = _session(db)
     roster = identity.roster(db, sid)
     by_id = roster["by_id"]
-    assert by_id["SPK_00"]["who"] == "主播"
-    assert by_id["SPK_00"]["source"] == "role"
+    # 老数据里的「主播」只是角色占位：按首次发言顺序编号，不当作身份。
+    assert by_id["SPK_00"]["who"] == "第 1 位发言人"
+    assert by_id["SPK_00"]["source"] == "session"
     assert by_id["SPK_01"]["who"] == "小嘎皮"
     assert by_id["SPK_01"]["source"] == "nickname"
-    assert by_id["SPK_02"]["who"] == "本场第 3 位上麦者"
+    assert by_id["SPK_02"]["who"] == "第 3 位发言人"
     assert by_id["SPK_02"]["source"] == "session"
-    assert by_id["SPK_03"]["who"] == "本场第 4 位上麦者"
+    assert by_id["SPK_03"]["who"] == "第 4 位发言人"
     assert [e["ordinal"] for e in roster["entries"]] == [1, 2, 3, 4]
 
 
@@ -155,7 +156,7 @@ def test_claim_fallback_does_not_enter_claims_who(db):
     roster = identity.roster(db, sid)
     labels = [identity.claim_ref(r, roster)["who"] for r in rows]
     assert "小嘎皮" in labels
-    assert "本场第 3 位上麦者" in labels
+    assert "第 3 位发言人" in labels
 
 
 def test_cards_expose_display_label_and_source(db):
@@ -163,13 +164,13 @@ def test_cards_expose_display_label_and_source(db):
     rows = cards.session_claims(db, sid)
     assert rows[0]["who_label"] == "小嘎皮"
     assert rows[0]["who_source"] == "nickname"
-    assert rows[1]["who_label"] == "本场第 3 位上麦者"
+    assert rows[1]["who_label"] == "第 3 位发言人"
     assert rows[1]["who_source"] == "session"
 
     claim = claims.get(db, rows[1]["claim_id"])
     ref = identity.claim_ref(claim, identity.roster(db, sid))
     page = cards.claim_page(claim, ref)
-    assert "本场第 3 位上麦者" in page
+    assert "第 3 位发言人" in page
     assert "本场编号" in page
     assert "聚类标签 09" not in page
 
@@ -178,8 +179,8 @@ def test_notes_groups_unknown_speakers_separately(db):
     sid = _session(db)
     note = notes.build_note(db, sid)
     who = [g["who"] for g in note["by_speaker"]]
-    assert "本场第 3 位上麦者" in who
-    assert "本场第 4 位上麦者" in who
+    assert "第 3 位发言人" in who
+    assert "第 4 位发言人" in who
     assert "本场共同讨论" not in who
     # 落库署名仍是空，跨场历史不会把两个陌生同名合并
     assert all(p["claim_speaker"] == "" for p in note["points"])
@@ -191,20 +192,20 @@ def test_opinion_map_uses_fallback_names(db):
     m = notes.build_note(db, sid)["opinion_map"]
     settlement = next(g for g in m["topics"] if g["label"] == "结算")
     assert {e["who"] for e in settlement["entries"]} == {
-        "小嘎皮", "本场第 3 位上麦者"}
+        "小嘎皮", "第 3 位发言人"}
     assert settlement["entries"][0]["who_source"] == "nickname"
-    assert [q["who"] for q in m["open_questions"]] == ["本场第 4 位上麦者"]
+    assert [q["who"] for q in m["open_questions"]] == ["第 4 位发言人"]
 
 
 def test_roundtable_uses_fallback_names_and_source(db):
     sid = _session(db)
     data = roundtable.build(db, sid)
     names = {p["name"] for p in data["participants"]}
-    assert names == {"主播", "小嘎皮", "本场第 3 位上麦者", "本场第 4 位上麦者"}
+    assert names == {"第 1 位发言人", "小嘎皮", "第 3 位发言人", "第 4 位发言人"}
     settlement = next(g for g in data["topics"] if g["topic"] == "结算")
     assert {e["who"] for e in settlement["entries"]} == {
-        "小嘎皮", "本场第 3 位上麦者"}
-    assert [q["who"] for q in data["open_questions"]] == ["本场第 4 位上麦者"]
+        "小嘎皮", "第 3 位发言人"}
+    assert [q["who"] for q in data["open_questions"]] == ["第 4 位发言人"]
     md = roundtable.markdown(data)
-    assert "本场第 3 位上麦者" in md
+    assert "第 3 位发言人" in md
     assert "本场编号" in md

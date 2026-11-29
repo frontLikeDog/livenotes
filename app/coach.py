@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""主播业务画像：只做可从逐字稿算出来的事，不编造。
+"""发言人画像：对**某一位上麦者**做逐字稿统计，只算能量出来的事，不编造。
+
+这里没有「主播」：系统识别不出谁是主持，按发言量最多认定一个「主播」是硬编，
+会让人误读。默认对象就是本场说话最多的那个人——这是产品选择，不是身份判断，
+返回里会明确写出「默认对象」和「为什么是 TA」。
 
 输入是一场的 utterances（说话人标签已由实时聚类给出，可人工改名）。
 输出是维度 + 证据时间点，而不是一个"看起来精确"的总分。所有指标都能点回原文。
@@ -9,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import store
+from . import identity, store
 
 SCRIPT_GROUPS = {
     "welcome":    (r"欢迎|来了|新来的|家人们|宝子们|欢迎新", "欢迎承接"),
@@ -42,36 +46,34 @@ def analyze(conn, sid: str) -> dict:
     rows = store.query_utterances(conn, {"session_id": sid}, limit=5000)
     duration = float(session.get("duration_s") or 0) or (rows[-1]["t_end"] if rows else 0)
 
-    # 主播识别：优先自动/人工标签，其次按发言时长最多的人
+    # 分析对象：本场说话最多的那位。不是「主播」——系统不认识主播，
+    # 只是这里需要一个默认对象，并把这个选择写在 subject.reason 里。
     seconds: dict[str, float] = {}
     labels: dict[str, str] = {}
     for r in rows:
         sid_ = r["speaker_id"]
         seconds[sid_] = seconds.get(sid_, 0.0) + max(0.0, r["t_end"] - r["t_start"])
         labels[sid_] = r["speaker_label"]
-    host = next((k for k, v in labels.items() if "主播" in v), None)
-    if host is None and seconds:
-        host = max(seconds, key=seconds.get)
-    host_rows = [r for r in rows if r["speaker_id"] == host]
-    guest_rows = [r for r in rows if r["speaker_id"] != host]
-    host_s = seconds.get(host, 0.0) if host else 0.0
-    guest_s = sum(v for k, v in seconds.items() if k != host)
+    subject = max(seconds, key=seconds.get) if seconds else None
+    subject_rows = [r for r in rows if r["speaker_id"] == subject]
+    other_rows = [r for r in rows if r["speaker_id"] != subject]
+    subject_s = seconds.get(subject, 0.0) if subject else 0.0
+    other_s = sum(v for k, v in seconds.items() if k != subject)
 
-    host_text = "".join(r["text"] for r in host_rows)
-    host_chars = _chars(host_text)
-    host_n = len(host_rows)
-    cpm = host_chars / (host_s / 60) if host_s >= 8 else 0.0
-    avg_len = host_s / host_n if host_n else 0.0
-    longest = max((r["t_end"] - r["t_start"] for r in host_rows), default=0.0)
+    subject_text = "".join(r["text"] for r in subject_rows)
+    subject_chars = _chars(subject_text)
+    subject_n = len(subject_rows)
+    cpm = subject_chars / (subject_s / 60) if subject_s >= 8 else 0.0
+    longest = max((r["t_end"] - r["t_start"] for r in subject_rows), default=0.0)
 
     hits: dict[str, list[dict]] = {}
     for key, (pat, _label) in SCRIPT_GROUPS.items():
         rx = re.compile(pat)
-        found = [r for r in host_rows if rx.search(r["text"])]
+        found = [r for r in subject_rows if rx.search(r["text"])]
         hits[key] = [{"t": round(r["t_start"], 1), "text": r["text"]} for r in found[:4]]
-    questions = [r for r in host_rows if Q_RE.search(r["text"])]
-    fillers = FILLER_RE.findall(host_text)
-    risks = [r for r in host_rows if RISK_RE.search(r["text"])]
+    questions = [r for r in subject_rows if Q_RE.search(r["text"])]
+    fillers = FILLER_RE.findall(subject_text)
+    risks = [r for r in subject_rows if RISK_RE.search(r["text"])]
 
     # 冷场：相邻发言间隔 > 20s（去掉开场前与结尾后的静默）
     cold, cold_total = 0, 0.0
@@ -82,13 +84,13 @@ def analyze(conn, sid: str) -> dict:
             cold += 1
             cold_total += gap
 
-    # 连麦互动：换手次数，以及嘉宾说完 5 秒内主播接话的比例
+    # 连麦互动：换手次数，以及别人说完 5 秒内 TA 接话的比例
     switches = sum(1 for a, b in zip(ordered, ordered[1:]) if a["speaker_id"] != b["speaker_id"])
     replies, chances = 0, 0
     for a, b in zip(ordered, ordered[1:]):
-        if a["speaker_id"] != host:
+        if a["speaker_id"] != subject:
             chances += 1
-            if b["speaker_id"] == host and 0 <= b["t_start"] - a["t_end"] <= 5:
+            if b["speaker_id"] == subject and 0 <= b["t_start"] - a["t_end"] <= 5:
                 replies += 1
 
     dims = []
@@ -98,26 +100,26 @@ def analyze(conn, sid: str) -> dict:
                      "score": round(max(0.0, min(1.0, score)), 2), "hint": hint,
                      "evidence": ev or []})
 
-    ratio = host_s / duration if duration else 0
-    add("talk", "主播开口占比", "%.0f%%" % (ratio * 100),
-        min(1.0, ratio / 0.65), "主播占全场人声的比例；太低说明话量不足，太高可能缺少互动",
-        [{"t": round(r["t_start"], 1), "text": r["text"]} for r in host_rows[:2]])
+    ratio = subject_s / duration if duration else 0
+    add("talk", "开口占比", "%.0f%%" % (ratio * 100),
+        min(1.0, ratio / 0.65), "TA 的发言占全场时长的比例；这只是量，不代表谁更该多说",
+        [{"t": round(r["t_start"], 1), "text": r["text"]} for r in subject_rows[:2]])
     pace_score = 0.0
     if cpm:
         pace_score = 1.0 if 160 <= cpm <= 340 else max(0.0, 1 - abs(cpm - 250) / 400)
     add("pace", "语速", ("%d 字/分" % cpm) if cpm else "样本不足", pace_score,
-        "中文直播常见 200~320 字/分；过快听感压迫，过慢容易掉人")
-    add("interaction", "提问/互动", "%d 次提问" % len(questions),
-        min(1.0, len(questions) / max(1.0, host_s / 120)), "平均每 2 分钟至少一次提问更容易带节奏",
+        "中文口播常见 200~320 字/分；过快听感压迫，过慢容易掉人")
+    add("interaction", "提问", "%d 次提问" % len(questions),
+        min(1.0, len(questions) / max(1.0, subject_s / 120)), "平均每 2 分钟至少一次提问更容易带节奏",
         [{"t": round(r["t_start"], 1), "text": r["text"]} for r in questions[:3]])
     covered = sum(1 for k in SCRIPT_GROUPS if hits[k])
     add("script", "话术覆盖", "%d / %d 类" % (covered, len(SCRIPT_GROUPS)), covered / len(SCRIPT_GROUPS),
-        "欢迎/感谢/关注/转化/留人/连麦六类话术的出现情况")
+        "欢迎/感谢/关注/转化/留人/连麦六类话术的出现情况（语音厅里主持流程也常命中，仅作参考）")
     add("cold", "冷场", "%d 次 · 共 %.0f 秒" % (cold, cold_total),
         max(0.0, 1 - cold_total / max(1.0, duration) * 3), "相邻发言超过 20 秒记为冷场")
-    add("replies", "嘉宾接话", ("%d / %d" % (replies, chances)) if chances else "无连麦发言",
-        (replies / chances) if chances else 1.0, "嘉宾说完 5 秒内主播接话的比例",
-        [{"t": round(r["t_start"], 1), "text": r["text"]} for r in guest_rows[:2]])
+    add("replies", "接话", ("%d / %d" % (replies, chances)) if chances else "没有可接的话",
+        (replies / chances) if chances else 1.0, "别人说完 5 秒内 TA 接话的比例",
+        [{"t": round(r["t_start"], 1), "text": r["text"]} for r in other_rows[:2]])
     add("risk", "合规风险", "%d 处" % len(risks), 1 - min(1.0, len(risks) / 5),
         "命中导流/绝对化用语等简单词表，仅作提醒，不替代平台审核",
         [{"t": round(r["t_start"], 1), "text": r["text"]} for r in risks[:3]])
@@ -129,22 +131,35 @@ def analyze(conn, sid: str) -> dict:
 
     stale = [d["key"] for d in dims if d["value"] == "样本不足"]
     caveats = [
-        "这是从逐字稿统计出来的参考画像，不是对主播能力的最终评价。",
+        "这是从逐字稿统计出来的参考画像，不是对某个人的能力评价。",
         "背景音乐、错字、说话人聚类错误都会影响指标；请结合原文证据看。",
     ]
     if stale:
-        caveats.append("主播有效发言不足，语速指标仅供参考。")
+        caveats.append("TA 的有效发言不足，语速指标仅供参考。")
     if ratio < .25:
-        caveats.append("主播开口占比偏低，确认一下是否把嘉宾误标成了主播。")
+        caveats.append("TA 的开口占比偏低；如果这一场主持只暖场，默认对象未必是你要分析的人。")
 
+    # 默认对象是谁：按首次上麦顺序给一个本场编号，和逐字稿里的称呼一致。
+    # 手工改过名就用改后的名字；没有名字就沿用「第 N 位发言人」。
+    sroster = identity.roster(conn, sid) if subject else {"by_id": {}}
+    entry = (sroster.get("by_id") or {}).get(subject or "", {})
+    subject_who = entry.get("who") or labels.get(subject, "未识别")
     return {
         "session_id": sid,
         "session": {"title": session.get("title"), "duration_s": round(duration, 1),
                     "source_mode": session.get("source_mode")},
-        "host": {"speaker_id": host, "label": labels.get(host, "未识别"),
-                 "seconds": round(host_s, 1), "utterances": host_n,
-                 "chars": host_chars},
-        "guest": {"seconds": round(guest_s, 1), "utterances": len(guest_rows)},
+        "subject": {"speaker_id": subject, "who": subject_who,
+                    "slot": entry.get("slot") or 0,
+                    "source": entry.get("source") or "session",
+                    "reason": "默认分析本场说话最多的一位；系统不认识谁是主持，"
+                              "这不代表 TA 是主播或主持人。",
+                    "seconds": round(subject_s, 1), "utterances": subject_n,
+                    "chars": subject_chars},
+        # 老字段保留给现有前端：语义就是「默认对象 / 其余人」。
+        "host": {"speaker_id": subject, "label": subject_who,
+                 "seconds": round(subject_s, 1), "utterances": subject_n,
+                 "chars": subject_chars},
+        "guest": {"seconds": round(other_s, 1), "utterances": len(other_rows)},
         "overall": round(overall, 2), "grade": grade,
         "dimensions": dims,
         "script_hits": {k: v for k, v in hits.items() if v},
@@ -160,9 +175,12 @@ def analyze(conn, sid: str) -> dict:
 def cross(conn, label: str | None = None, days: int = 30) -> dict:
     """跨场次画像：把同一个「说话人标签」在多场的表现合起来看。
 
-    诚实的边界：身份是按**标签名**对齐的（每场里都叫「主播」的那个），
+    诚实的边界：身份是按**标签名**对齐的（每场里都叫「阿哲」的那个），
     不是按声纹——同一场里改名成不同名字就对不上了。所以这里只做聚合统计，
     并明确告诉用户这个前提，不假装是"同一个人"。
+
+    「第 N 位发言人」这种位置标签跨场对齐没有意义（第 1 位在 A 场和 B 场
+    不是同一个人），所以不管调用方点名要看谁，位置标签都不并进名单。
     """
     rows = store.list_sessions(conn)
     names: dict[str, dict] = {}
@@ -177,8 +195,15 @@ def cross(conn, label: str | None = None, days: int = 30) -> dict:
         for u in utts:
             by_spk.setdefault(u["speaker_id"], []).append(u)
         for t in totals:
-            name = (t["speaker_label"] or "未命名").strip()
-            if label and name != label:
+            raw = (t["speaker_label"] or "").strip()
+            # 「第 3 位发言人」里的编号是本场顺序，跨场对齐会把 A 场的第 3 位
+            # 和 B 场的第 3 位拼成一个人；只保留昵称/人名部分，位置标签单独计数。
+            name, kind = identity.clean_name(raw)
+            if kind != "nickname":
+                # 位置标签（「第 2 位发言人」「说话人2」「主播」）一律不跨场聚合：
+                # 各场的第 2 位不是同一个人，拼在一起就是编。想看这些人请在本场看。
+                continue
+            if label and (name != label and raw != label):
                 continue
             item = names.setdefault(name, {
                 "label": name, "sessions": 0, "seconds": 0.0, "utterances": 0,
@@ -226,6 +251,7 @@ def cross(conn, label: str | None = None, days: int = 30) -> dict:
         "labels": out,
         "scanned_sessions": len(rows),
         "caveat": "按「说话人标签」对齐，不是声纹对齐：同一场里改过名的会被当成两个人，"
-                  "不同场里同名也不保证是同一个人。",
+                  "不同场里同名也不保证是同一个人。没改过名的「第 N 位发言人」"
+                  "不参与跨场聚合——各场的第 N 位不是同一个人。",
     }
 

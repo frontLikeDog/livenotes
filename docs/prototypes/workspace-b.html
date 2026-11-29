@@ -1179,7 +1179,7 @@ function renderListenInspector(){
 }
 
 function renderSummaryInspector(){
-  const tabs = [['content','按内容'],['time','按时间段'],['category','按分类'],['coach','主播画像']];
+  const tabs = [['content','按内容'],['time','按时间段'],['category','按分类'],['coach','发言人画像']];
   const cards = summaryData[state.sumTab] || summaryData.content;
   return '<div class="panel-head"><h3>AI 总结</h3><span class="spacer"></span>'
     + '<button class="icon-btn" data-action="toast" data-msg="重新生成总结（原型）" title="重新生成">↻</button></div>'

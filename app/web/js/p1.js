@@ -236,7 +236,7 @@
           'style="--od-icon-size:17px"><circle cx="11" cy="11" r="6.5"/>' +
           '<path d="m16 16 4 4"/></svg>' +
         '<input id="p1SpInput" type="text" autocomplete="off" spellcheck="false" ' +
-          'placeholder="搜笔记、原话或主播，也可以直接问…" aria-label="搜索或提问">' +
+          'placeholder="搜笔记、原话或发言人，也可以直接问…" aria-label="搜索或提问">' +
         '<kbd>Esc</kbd>' +
       '</div>' +
       '<div class="sp-tabs" id="p1SpTabs" role="tablist" aria-label="搜索范围"></div>' +
@@ -527,7 +527,7 @@
         var state = item.recording ? '正在记录' : item.live_state === 'live' ? '直播中'
           : item.live_state === 'unknown' ? '检测失败' : '未开播';
         addItem(body, {
-          title: item.name || item.room_key || '未命名主播',
+          title: item.name || item.room_key || '未命名房间',
           sub: state + (item.live_title ? ' · ' + item.live_title : ''),
           meta: platformName(item.platform),
           onClick: function () { closeSearch(); nav('/follows'); }

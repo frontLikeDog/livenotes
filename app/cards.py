@@ -39,7 +39,7 @@ def session_claims(conn: sqlite3.Connection, sid: str) -> list[dict]:
     """一场里可以做成观点卡的原子（有主张句、有原话的优先）。
 
     ``who`` 是落库署名（可能为空）；``who_label`` 是零标注兜底后的展示名，
-    可能是「小嘎皮」「主播」或「本场第 3 位上麦者」。
+    可能是「小嘎皮」或「第 3 位发言人」。
     """
     out = []
     roster = identity.roster(conn, sid)

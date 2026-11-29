@@ -16,7 +16,7 @@ SESSION_ID = "DEMO_20261104_2000"
 DURATION = 7200.0
 
 SPEAKERS = [
-    {"speaker_id": "SPK_00", "display_name": "主播·阿哲",   "verified": 1, "note": "主播端确认"},
+    {"speaker_id": "SPK_00", "display_name": "第 1 位发言人 · 阿哲", "verified": 1, "note": "首个开口"},
     {"speaker_id": "SPK_01", "display_name": "小鹿",         "verified": 1, "note": "上麦自报昵称"},
     {"speaker_id": "SPK_02", "display_name": "聚类标签 02",  "verified": 0, "note": "身份未确认"},
     {"speaker_id": "SPK_03", "display_name": "Mia",          "verified": 1, "note": "上麦自报昵称"},

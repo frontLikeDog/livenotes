@@ -173,33 +173,33 @@ def test_push_label_states():
 
 def test_apply_identity_prefers_manual_then_hint_then_position():
     s = live.LiveSession("测试")
-    s.pos_labels = {"SPK_00": "主播", "SPK_01": "嘉宾1"}
+    s.pos_labels = {"SPK_00": "第 1 位发言人", "SPK_01": "第 2 位发言人"}
     s.manual = {"SPK_00": "老周"}
     s.person_hint = {"SPK_01": {"name": "阿哲", "state": "cand", "score": 0.456}}
 
-    ev = {"speaker_id": "SPK_00", "speaker_label": "主播", "speaker_score": 0.9}
+    ev = {"speaker_id": "SPK_00", "speaker_label": "第 1 位发言人", "speaker_score": 0.9}
     s._apply_identity(ev)
     assert (ev["speaker_label"], ev["speaker_state"]) == ("老周", "manual")
     assert "speaker_score" not in ev
 
-    ev = {"speaker_id": "SPK_01", "speaker_label": "嘉宾1"}
+    ev = {"speaker_id": "SPK_01", "speaker_label": "第 2 位发言人"}
     s._apply_identity(ev)
     assert (ev["speaker_label"], ev["speaker_state"], ev["speaker_score"]) == (
         "阿哲", "cand", 0.46)
 
     ev = {"speaker_id": "SPK_02", "speaker_label": "SPK_02"}
-    s.pos_labels["SPK_02"] = "嘉宾2"
+    s.pos_labels["SPK_02"] = "第 3 位发言人"
     s._apply_identity(ev)
-    assert (ev["speaker_label"], ev["speaker_state"]) == ("嘉宾2", "unknown")
+    assert (ev["speaker_label"], ev["speaker_state"]) == ("第 3 位发言人", "unknown")
 
 
 def test_apply_identity_rejects_and_old_events():
     s = live.LiveSession("测试")
-    s.pos_labels = {"SPK_00": "主播"}
+    s.pos_labels = {"SPK_00": "第 1 位发言人"}
     s.rejected = {"SPK_00"}
-    ev = {"speaker_id": "SPK_00", "speaker_label": "主播", "speaker_score": 0.5}
+    ev = {"speaker_id": "SPK_00", "speaker_label": "第 1 位发言人", "speaker_score": 0.5}
     s._apply_identity(ev)
-    assert (ev["speaker_label"], ev["speaker_state"]) == ("主播", "rejected")
+    assert (ev["speaker_label"], ev["speaker_state"]) == ("第 1 位发言人", "rejected")
     assert "speaker_score" not in ev
 
     # 没有 speaker_id 的老事件：非位置标签只能当成人工改过的名字
@@ -214,6 +214,36 @@ def test_apply_identity_rejects_and_old_events():
     ev = {}
     s._apply_identity(ev)
     assert (ev["speaker_label"], ev["speaker_state"]) == ("未识别说话人", "unknown")
+
+
+def test_slot_numbers_are_sticky_and_never_reused():
+    """编号按首次开口定死：合并掉一个人后，后面的人不能往前挪号。"""
+    assert live._sticky_slots({}, ["SPK_00", "SPK_01"]) == {"SPK_00": 1, "SPK_01": 2}
+    # SPK_01 被人工合并退休：SPK_02 仍拿 3，不回收 2
+    sticky = {"SPK_00": 1, "SPK_01": 2, "SPK_02": 3}
+    out = live._sticky_slots(sticky, ["SPK_00", "SPK_02", "SPK_03"])
+    assert out == {"SPK_00": 1, "SPK_02": 3, "SPK_03": 4}
+    # 新来的人从空号往后接（这里 2 空着但也不给新人，保持历史字幕一致）
+    out2 = live._sticky_slots({"SPK_00": 1}, ["SPK_00", "SPK_05"])
+    assert out2 == {"SPK_00": 1, "SPK_05": 2}
+
+
+def test_labels_number_by_first_appearance_not_by_speech_time():
+    """话最多的人不是「第 1 位」：编号只看谁先开口。"""
+    s = live.LiveSession("测试")
+    s.clusters = live.Clusters(np)
+    s.clusters.assign(E0, 5.0)          # SPK_00 先开口，话少
+    s.clusters.assign(E1, 5.0)          # SPK_01 后开口
+    s.clusters.add("SPK_01", 300.0)     # 后开口的人话最多
+    changed, label = s._labels_locked()
+    assert dict(changed) == {"SPK_00": "第 1 位发言人", "SPK_01": "第 2 位发言人"}
+    assert label == "说话人"            # 没有指定当前说话人
+
+    # 合并掉先开口的人：剩下的人号不变
+    s.clusters.fold("SPK_00", "SPK_01")
+    changed, _ = s._labels_locked()
+    assert changed == []                # SPK_01 仍是第 2 位，不变号
+    assert s.pos_labels["SPK_01"] == "第 2 位发言人"
 
 
 def test_identity_map_manual_wins_over_hint():

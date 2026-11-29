@@ -380,7 +380,7 @@ def test_unnamed_speaker_uses_session_slot_label_and_empty_person_id(db):
     assert out["ok"] and out["state"] == "ok"
     rows = _claims_rows(bot, db)
     assert len(rows) == 1
-    assert rows[0]["谁"] == "本场第 2 位上麦者"
+    assert rows[0]["谁"] == "第 2 位发言人"
     assert rows[0]["person_id"] == ""
     assert rows[0]["观点"] == "先收年费再做按量"
 

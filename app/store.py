@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
+from . import identity
 from .config import DB_PATH, ensure_dirs
 
 FTS_TRIGRAM = False  # init_db() 中按实际能力赋值
@@ -842,7 +843,7 @@ def upsert_speaker(conn: sqlite3.Connection, sid: str, speaker_id: str,
 
 
 def relabel_speaker(conn: sqlite3.Connection, sid: str, speaker_id: str, label: str) -> int:
-    """自动改标签（主播/嘉宾切换）。人工确认过（verified=1）的昵称保持不动。"""
+    """自动改标签（按首次开口顺序重编「第 N 位发言人」）。人工确认过（verified=1）的昵称保持不动。"""
     row = conn.execute("SELECT verified FROM speakers WHERE session_id=? AND speaker_id=?",
                        (sid, speaker_id)).fetchone()
     if row is not None and row["verified"]:
@@ -1218,7 +1219,8 @@ def live_history(conn: sqlite3.Connection, sid: str, before_t: float | None = No
 def speaker_display(label: str, person_name: str = "", state: str = "") -> str:
     """逐字稿/导出用的说话人显示：位置标签 + 认出来的人。
 
-    数据库里 speaker_label 仍是位置标签（主播/嘉宾N），person 是后挂上去的；
+    数据库里 speaker_label 仍是位置标签（老数据「主播/嘉宾N」、新数据「第 N 位发言人」），
+    person 是后挂上去的；
     只在展示层拼，避免把"阿哲（疑似）"写死进 speaker_label 之后越拼越长。
     """
     base = (label or "").strip() or "说话人"
@@ -1232,7 +1234,7 @@ def speaker_display(label: str, person_name: str = "", state: str = "") -> str:
 
 
 def session_transcript(conn: sqlite3.Connection, sid: str) -> list[dict]:
-    """逐字稿行带上人物身份，reader/export 才能显示"主播 · 阿哲（疑似）"。
+    """逐字稿行带上人物身份，reader/export 才能显示"第 2 位发言人 · 阿哲（疑似）"。
 
     LEFT JOIN 是必须的：没认出人的簇没有 speakers.person_id，也要正常出行。
     """
@@ -2818,10 +2820,14 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
         # 关键词过滤：标题 + 已索引的笔记正文（note_units），与计数共用同一谓词。
         like = ("%" + keyword.replace("\\", "\\\\").replace("%", "\\%")
                 .replace("_", "\\_") + "%")
-        # 覆盖卡片实际展示的文字：标题、主播名、概述、主题 + 已索引笔记正文/署名。
+        # 覆盖卡片实际展示的文字：标题、主要说话人、概述、主题 + 已索引笔记正文/署名。
         # summaries.payload_json 兜底：历史总结可能还没建 note_units 索引。
         where.append(
             "(s.title LIKE ? ESCAPE '\\' "
+            "OR EXISTS(SELECT 1 FROM speakers sp WHERE sp.session_id=s.id AND ("
+            "     sp.display_name LIKE ? ESCAPE '\\' "
+            "     OR sp.person_id IN (SELECT person_id FROM persons "
+            "                         WHERE name LIKE ? ESCAPE '\\'))) "
             "OR EXISTS(SELECT 1 FROM note_units nu WHERE nu.session_id=s.id AND ("
             "     nu.title LIKE ? ESCAPE '\\' OR nu.text LIKE ? ESCAPE '\\' "
             "     OR nu.speaker LIKE ? ESCAPE '\\')) "
@@ -2829,9 +2835,8 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
             "AND json_valid(su.payload_json) AND ("
             "     json_extract(su.payload_json,'$.session_title') LIKE ? ESCAPE '\\' "
             "     OR json_extract(su.payload_json,'$.overview') LIKE ? ESCAPE '\\' "
-            "     OR json_extract(su.payload_json,'$.host_speaker') LIKE ? ESCAPE '\\' "
             "     OR json_extract(su.payload_json,'$.topics') LIKE ? ESCAPE '\\')))")
-        args.extend([like] * 8)
+        args.extend([like] * 9)    # 标题 1 + 说话人 2 + 笔记正文 3 + 总结 3
     # 当前筛选下的结果总数（不含翻页 cursor），用于「共 N 条」。
     total = int(conn.execute(
         "SELECT COUNT(*) AS n FROM sessions s LEFT JOIN notes n "
@@ -2878,6 +2883,10 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
     items = []
     for r in rows:
         payload = _summary_json(conn, r["id"])
+        # 卡片上的「谁」：真人名优先，否则本场第一个开口的人（「第 N 位发言人」）。
+        # 旧总结里的 host_speaker 是「按发言量认定的人」，不能当身份展示；
+        # 但它指向的那位说话人在同一个本场编号上，所以仍可用来挑人。
+        who = _session_who(conn, r["id"], str(payload.get("host_speaker") or ""))
         points = payload.get("points") or []
         state = str(r.get("note_state") or "")
         progress = _clamp_pct(r.get("note_progress") or 0)
@@ -2897,7 +2906,7 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
         items.append({
             "session_id": r["id"],
             "title": payload.get("session_title") or r["title"],
-            "streamer": payload.get("host_speaker") or "",
+            "streamer": who,
             "platform": "",
             "started_at": r.get("started_at") or "",
             "duration_s": float(r.get("duration_s") or 0),
@@ -2922,6 +2931,25 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
         next_cursor = "%s|%s" % (key, last["id"])
     return {"items": items, "next_cursor": next_cursor, "total": total,
             "counts": _library_counts(conn), "stats": _library_stats_conn(conn)}
+
+
+def _session_who(conn: sqlite3.Connection, sid: str, prefer: str = "") -> str:
+    """卡片上「谁」这一行：真人名 > 本场昵称 > 「第 N 位发言人」。
+
+    ``prefer`` 是老总结里的 host_speaker（按发言量挑的人）。它本身不是身份，
+    只用来挑「先看谁」这一位——展示的仍然是那位说话人的本场编号或真名。
+    """
+    roster = identity.roster(conn, sid)
+    entries = roster.get("entries") or []
+    if not entries:
+        return ""
+    want = str(prefer or "").strip()
+    if want:
+        for e in entries:
+            if e.get("person_name") == want or e.get("label") == want \
+                    or e.get("who") == want:
+                return str(e.get("who") or "")
+    return str(entries[0].get("who") or "")
 
 
 def _library_counts(conn: sqlite3.Connection) -> dict:

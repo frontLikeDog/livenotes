@@ -67,7 +67,8 @@ import { syncUrl } from './view.js';
           '<div class="sub-line '+(s.partial?"partial":"")+(canSeek&&s.t!=null?" seekable":"")+'"'
           + (canSeek&&s.t!=null?' data-lt="'+esc(s.t)+'"':'')
           + ' title="'+esc(s.text)+'">'
-          + '<span class="who '+(s.speaker==="嘉宾"?"guest":"")+'">'+esc(s.speaker||"说话人")+'</span>'
+          // 老数据里可能还叫「嘉宾N」：标成另一档颜色，但照原文显示，不替它改名
+          + '<span class="who '+((/^嘉宾/.test(s.speaker||""))?"guest":"")+'">'+esc(s.speaker||"说话人")+'</span>'
           + '<span class="what">'+esc(s.text)+'</span>'
           + (s.t!=null?'<span class="at">'+esc(fmt(s.t))+'</span>':'')
           + '</div>'
