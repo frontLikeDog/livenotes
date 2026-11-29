@@ -298,10 +298,6 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
   function hasRunning() {
     return S.items.some(function (it) { return isRunningState(it.note_state); });
   }
-  // 只更新顶部总数：完整摘要卡由 renderSummary() 统一画，避免两处各写一份。
-  function updateCount() {
-    P1.$('#libCount').textContent = '共 ' + (S.total || 0) + ' 条';
-  }
   function schedulePoll() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = 0; }
     if (!hasRunning()) return; // 没有「生成中」的卡片就停止轮询
@@ -332,8 +328,8 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
       items.forEach(function (it) {
         if (isRunningState(it.note_state)) replaceCard(it.session_id, it);
       });
-      // 生成中的卡片不会改变「共 N 条」（它本来就在当前筛选内），
-      // 只有生成完成那一步可能改变计数，那时走上面的 loadPage(true) 重算。
+      // 生成中的卡片不会改变「共 N 条」（它本来就在当前筛选内），只有生成完成
+      // 那一步可能改变计数，那时上面已走 loadPage(true) 重算；这里只要同步摘要卡。
       renderSummary();
       schedulePoll();
     }).catch(function () { schedulePoll(); });
