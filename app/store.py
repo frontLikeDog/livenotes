@@ -2772,6 +2772,19 @@ def derive_note_state(conn: sqlite3.Connection, sid: str,
     return ("insufficient" if int(n or 0) < 20 else "empty"), 0
 
 
+def _clamp_pct(value: object) -> int:
+    """进度百分比收敛到 0~100 的整数；非数字按 0。"""
+    try:
+        f = float(value or 0)
+        if f != f or f in (float("inf"), float("-inf")):  # NaN / 无穷 → 0
+            n = 0
+        else:
+            n = int(round(f))
+    except (TypeError, ValueError, OverflowError):
+        n = 0
+    return max(0, min(100, n))
+
+
 def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
                   filter: str = "all", sort: str = "time",
                   since: str = "", q: str = "") -> dict:
@@ -2867,11 +2880,19 @@ def library_cards(conn: sqlite3.Connection, limit: int = 24, cursor: str = "",
         payload = _summary_json(conn, r["id"])
         points = payload.get("points") or []
         state = str(r.get("note_state") or "")
-        progress = int(r.get("note_progress") or 0)
+        progress = _clamp_pct(r.get("note_progress") or 0)
         if not state:
             state, progress = derive_note_state(conn, r["id"], None)
+            progress = _clamp_pct(progress)
+        # 与 build_note 一致：有在跑的 AI 分析任务时，卡片状态与进度以该 run 为准。
+        run = get_active_run(conn, r["id"])
+        if run and state not in ("ready", "partial"):
+            state = "running" if str(run.get("status")) == "running" else "queued"
+            progress = _clamp_pct(
+                run.get("progress") if run.get("progress") is not None else progress)
         if state == "ready":
             progress = 100
+        progress = _clamp_pct(progress)
         topics = payload.get("topics") or []
         items.append({
             "session_id": r["id"],

@@ -107,6 +107,8 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     var button = document.createElement('button');
     button.type = 'button';
     button.className = 'note-card' + (featured ? ' is-featured' : '');
+    button.setAttribute('data-session-id', item.session_id || '');
+    button.setAttribute('data-note-state', item.note_state || '');
     button.setAttribute('aria-label', '打开笔记：' + (item.title || '未命名直播'));
 
     var top = document.createElement('span');
@@ -140,7 +142,7 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     if (item.note_state === 'failed') {
       counts.textContent = '逐字稿已保留 · 可打开重试';
     } else if (item.note_state === 'running' || item.note_state === 'queued') {
-      counts.textContent = '已有 ' + (item.progress || 0) + '% · 可以先看逐字稿';
+      counts.textContent = '已有 ' + P1.progressPct(item.progress) + '% · 可以先看逐字稿';
     } else if (item.note_state === 'ready' || item.note_state === 'partial') {
       counts.textContent = item.n_points + ' 个要点 · ' + item.n_highlights + ' 段高光 · '
         + item.speaker_count + ' 位说话人'
@@ -200,6 +202,70 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     }
   }
 
+  // ---------------- 「生成中」进度自动刷新 ----------------
+  var POLL_MS = 3000;
+  var pollTimer = 0;
+
+  function pageSize() {
+    return (P1.perf && P1.perf.effective && P1.perf.effective.library_page) || 24;
+  }
+  function buildUrl(limit, cursor) {
+    return '/api/library/cards?limit=' + limit + '&filter=' + encodeURIComponent(S.filter)
+      + '&sort=' + encodeURIComponent(S.sort)
+      + (S.q ? '&q=' + encodeURIComponent(S.q) : '')
+      + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+  }
+  function isRunningState(s) { return s === 'running' || s === 'queued'; }
+  function hasRunning() {
+    return S.items.some(function (it) { return isRunningState(it.note_state); });
+  }
+  function updateCount() {
+    P1.$('#libCount').textContent = '共 ' + (S.total || 0) + ' 条';
+  }
+  function schedulePoll() {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = 0; }
+    if (!hasRunning()) return; // 没有「生成中」的卡片就停止轮询
+    pollTimer = setTimeout(poll, POLL_MS);
+  }
+  // 轮询只更新「生成中」的卡片；转为「已生成」时重渲染为完整的已生成卡片。
+  function poll() {
+    pollTimer = 0;
+    if (document.hidden || S.busy || !hasRunning()) { schedulePoll(); return; }
+    var size = Math.max(S.items.length, pageSize());
+    P1.api(buildUrl(size, '')).then(function (d) {
+      if (d.error) { schedulePoll(); return; }
+      var items = d.items || [];
+      S.counts = d.counts || S.counts;
+      if (typeof d.total === 'number') S.total = d.total;
+      var byId = {};
+      items.forEach(function (it) { byId[it.session_id] = it; });
+      var completed = false;
+      for (var i = 0; i < S.items.length; i += 1) {
+        var old = S.items[i];
+        var fresh = byId[old.session_id];
+        if (!fresh) continue;
+        if (isRunningState(old.note_state) && !isRunningState(fresh.note_state)) completed = true;
+        S.items[i] = fresh;
+      }
+      if (completed) { load(true); return; } // 完成转为「已生成」：按当前筛选重新加载
+      items.forEach(function (it) {
+        if (isRunningState(it.note_state)) replaceCard(it.session_id, it);
+      });
+      updateCount();
+      schedulePoll();
+    }).catch(function () { schedulePoll(); });
+  }
+  // 只替换这一张卡片，不动其它已生成卡片。
+  function replaceCard(sessionId, item) {
+    var grid = P1.$('#libGrid');
+    var els = grid.querySelectorAll('.note-card');
+    for (var i = 0; i < els.length; i += 1) {
+      if (els[i].getAttribute('data-session-id') !== String(sessionId)) continue;
+      grid.replaceChild(card(item, els[i].classList.contains('is-featured')), els[i]);
+      return;
+    }
+  }
+
   function load(reset) {
     // 翻页需要上一页的加载完成；重置类请求（筛选/关键词/排序）立即发出，
     // 用 seq 丢弃过期响应，保证数量与列表最终一致。
@@ -208,11 +274,7 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     if (reset) { S.cursor = ''; S.items = []; }
     var mySeq = ++S.seq;
     P1.$('#libMore').disabled = true;
-    var size = (P1.perf && P1.perf.effective && P1.perf.effective.library_page) || 24;
-    var url = '/api/library/cards?limit=' + size + '&filter=' + encodeURIComponent(S.filter)
-      + '&sort=' + encodeURIComponent(S.sort)
-      + (S.q ? '&q=' + encodeURIComponent(S.q) : '')
-      + (S.cursor ? '&cursor=' + encodeURIComponent(S.cursor) : '');
+    var url = buildUrl(pageSize(), S.cursor);
     P1.api(url).then(function (d) {
       if (mySeq !== S.seq) return; // 已有更新的请求，旧响应作废
       S.busy = false;
@@ -231,6 +293,7 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
       if (typeof d.total === 'number') S.total = d.total;
       render(reset, added);
       if (reset) P1.metric('library_open', { kind: S.filter });
+      schedulePoll(); // 有「生成中」的卡片时自动轮询进度，无需手动刷新
     }).catch(function () {
       if (mySeq !== S.seq) return;
       S.busy = false;
