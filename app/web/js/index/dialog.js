@@ -39,8 +39,8 @@ async function wsRename(spk,label){
     title:`把「${label}」改成真实身份`,
     desc:'只影响本场次的显示名，之后所有字幕、筛选和总结都用这个名字。',
     value:'',
-    placeholder:'例如：主播小A / 嘉宾林总',
-    suggest:['主播','嘉宾1','嘉宾2','运营']
+    placeholder:'例如：小A / 林总 / 第 2 位发言人',
+    suggest:['第 1 位发言人','第 2 位发言人','第 3 位发言人','运营']
   });
   if(!name)return;
   const nm=name.slice(0,40);

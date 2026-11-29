@@ -56,8 +56,10 @@ AUDIO_SUFFIXES = (".m4a", ".mp4", ".wav", ".mp3", ".aac", ".ogg", ".opus")
 _TAG_RE = re.compile(r"<[^>]{1,40}>")
 #: ``[HH:MM:SS] 正文`` / ``[MM:SS] 正文``；方括号可省略。
 _TS_LINE = re.compile(r"^\[?(\d{1,2}):(\d{2})(?::(\d{2}))?\]?\s*(.*)$")
-#: 来源逐字稿里的「本场第 3 位上麦者」是位置标签，不是昵称。
-_POSITIONAL_IMPORT = re.compile(r"^本场第\s*(\d+)\s*位上麦者$")
+#: 来源逐字稿里的「第 3 位发言人」（老稿写「本场第 3 位上麦者」）是位置标签，
+#: 不是昵称。两种写法都要能认出来，否则会被当成一个人名导进库。
+_POSITIONAL_IMPORT = re.compile(
+    r"^(?:本场)?第\s*(\d+)\s*位(?:发言人|上麦者)$")
 
 NO_VOICEPRINT_WARNING = (
     "这一场是云端导入：没有保存声纹，不能重新分人；补名只改本场显示，"
@@ -205,7 +207,7 @@ def parse_archive_txt(text: str) -> dict[str, Any]:
 # ---------------------------------------------------------------- 说话人
 
 def _split_prefix(text: str) -> tuple[str, str]:
-    """把 ``主播 · 阿哲（疑似）：正文`` 拆成 (前缀, 正文)。
+    """把 ``第 2 位发言人 · 阿哲（疑似）：正文`` 拆成 (前缀, 正文)。
 
     只认「第一个冒号前面像名字」的情况：全角冒号，或带空格的半角冒号；
     前缀里不能有句读，不能有 URL 的斜杠。是否真是说话人由整篇的重复度决定。
@@ -250,7 +252,8 @@ def _assign_speakers(texts: list[str]) -> tuple[list[dict], list[tuple[str, str]
         text = rest if kept else raw
         m = _POSITIONAL_IMPORT.match(label)
         if m:
-            label = "说话人%s" % m.group(1)
+            # 槽位号保留：导入后 roster 会按「第 N 位」原样编号，不重排。
+            label = "第 %s 位发言人" % m.group(1)
         label = label[:MAX_LABEL]
         rows.append({"label": label, "text": text})
         if label not in order:

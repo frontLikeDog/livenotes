@@ -10,7 +10,7 @@ embedding 一起看，用轮廓系数选 K，能纠正整场，也能反复重�
     层次聚类的 O(n^3) 在 20 分钟的直播里会跑到分钟级。
   - 轮廓系数用抽样计算（<=800 个点），避免 n² 的内存。
   - 自动 K 之外还做"小簇吸收"：只有 1~2 句的簇多半是 BGM/抢话噪声，
-    并回最近的大簇，否则会凭空多出几个"嘉宾5"。
+    并回最近的大簇，否则会凭空多出几个「第 N 位发言人」。
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from . import store
+from . import identity, store
 
 MIN_CLUSTER_SECONDS = 2.0     # 累计发言短于这个时长的簇视为噪声
 SIL_SAMPLE = 800              # 轮廓系数抽样点数
@@ -187,11 +187,13 @@ def recluster_session(conn: sqlite3.Connection, sid: str, k: int | None = None) 
             hist[o] = hist.get(o, 0) + 1
         dom = max(hist.items(), key=lambda kv: kv[1])[0] if hist else ""
         share = (hist.get(dom, 0) / len(members)) if members else 0.0
+        first_t = min((rows[u]["t_start"] for u in members), default=0.0)
         per.append({"members": members, "seconds": secs, "count": len(members),
-                    "dom": dom, "share": share})
-    order = sorted(range(nk), key=lambda j: per[j]["seconds"], reverse=True)
+                    "dom": dom, "share": share, "first_t": first_t})
+    # 编号按**首次发言**先后：SPK_00 是这场第一个开口的人。不是「话最多的」——
+    # 谁说得最多只能说明话多，说明不了身份，叫成「主播」就是硬编。
+    order = sorted(range(nk), key=lambda j: (per[j]["first_t"], -per[j]["seconds"]))
 
-    # 编号按发言时长排序：SPK_00 是话最多的（通常就是主播）
     labels_by_cluster: dict[int, tuple[str, str, int]] = {}
     used: set[str] = set()
 
@@ -210,21 +212,18 @@ def recluster_session(conn: sqlite3.Connection, sid: str, k: int | None = None) 
             verified_of[j] = 1
             used.add(nm)
 
-    # 第二轮：其余按发言时长自动命名，跳过已被占用的名字
-    guest = 0
-    for rank, j in enumerate(order):
+    # 第二轮：其余按首次发言顺序叫「第 N 位发言人」，跳过已被占用的名字。
+    # 不再写「主播/嘉宾N」：这两个词都在暗示系统认出了身份，而它没有。
+    # 槽位号按本场第一次开口的先后排（不是发言量），重跑结果稳定。
+    for j in order:
         if j in name_of:
             continue
-        if rank == 0 and "主播" not in used:
-            nm = "主播"
-        else:
-            # 统一用「嘉宾N」。实时链路里第一个嘉宾叫「嘉宾」，重聚类后如果沿用这个
-            # 裸标签，就会出现「嘉宾 / 嘉宾2 / 嘉宾3」这种读起来别扭的混排。
-            while True:
-                guest += 1
-                nm = "嘉宾%d" % guest
-                if nm not in used:
-                    break
+        slot = len(name_of) + 1
+        while True:
+            nm = identity.speaker_slot(slot)
+            if nm and nm not in used:
+                break
+            slot += 1
         name_of[j] = nm
         used.add(nm)
 
@@ -268,7 +267,7 @@ def recluster_session(conn: sqlite3.Connection, sid: str, k: int | None = None) 
     speakers = [{"speaker_id": labels_by_cluster[j][0], "label": labels_by_cluster[j][1],
                  "seconds": round(per[j]["seconds"], 1), "count": per[j]["count"]}
                 for j in order]
-    # 把命中的人名贴回每个说话人，前端一条链路就能显示「嘉宾2 · 老王(疑似)」
+    # 把命中的人名贴回每个说话人，前端一条链路就能显示「第 2 位发言人 · 老王（疑似）」
     hit = {r["speaker_id"]: r for r in vp.get("rows", []) if r.get("person_id")}
     for sp in speakers:
         h = hit.get(sp["speaker_id"])

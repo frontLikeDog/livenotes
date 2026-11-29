@@ -145,7 +145,7 @@ import { roomById } from './render.js';
     // 名字只用来认人，不带任何状态：改坏了再改一次就行，所以不做二次确认。
     const cur = String(r.name||"");
     openModal('<div class="sheet-body"><h3 class="modal-title">给这一路起个名字</h3>'
-      + '<p class="modal-text">默认是采集端读到的「主播名 · 房间标题」。改成你自己认得出的'
+      + '<p class="modal-text">默认是采集端读到的房间名（平台上的作者名 + 标题）。改成你自己认得出的'
       + '说法（比如「老张的第二场」）也有效，采集端不会再把名字盖回去。</p>'
       + '<input type="text" id="renameInput" maxlength="60" value="'+esc(cur)+'" '
       + 'placeholder="例如：示例主播 · 今晚聊 FDE">'

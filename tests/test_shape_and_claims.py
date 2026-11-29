@@ -269,7 +269,7 @@ def test_export_markdown_uses_people_sections_for_roundtable(db):
     sid, _ = _note_roundtable(db)
     text = export.to_note_md(db, sid)
     assert "## 观点" in text
-    assert "### 阿哲（主讲）" in text
+    assert "### 阿哲（主要发言）" in text
     assert "明年 OPC 会被收紧" in text
     assert "## 要点" not in text
     assert "形态：圆桌讨论" in text

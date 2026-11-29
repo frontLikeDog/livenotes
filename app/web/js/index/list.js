@@ -59,7 +59,7 @@ function speakerItems(r){
   items.push({sep:true});
   items.push({label:'新建说话人…',run:function(){
     askText({title:'新建说话人',desc:'给这个人起个名字，这句话会归到他名下。',
-      value:'',placeholder:'例如：嘉宾小林'}).then(function(name){
+      value:'',placeholder:'例如：小林'}).then(function(name){
       if(name&&name.trim())reassignRow(r,'__new__',name.trim());
     });
   }});

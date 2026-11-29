@@ -20,7 +20,8 @@ from typing import Any
 from . import claims, identity, shape, store
 
 
-# 分组展示顺序：主持先说、主讲其次，提问和上麦跟在后面，认不出的一起放最后。
+# 分组展示顺序：控场位先说、主要发言其次，提问和上麦跟在后面，认不出的一起放最后。
+# 这是「谁的话该先读」的排序，不是给谁贴身份：host 只是这一场里话少但串场的那位。
 ROLE_ORDER = {"host": 0, "speaker": 1, "guest": 2, "asker": 3, "shared": 4}
 
 
@@ -98,13 +99,19 @@ def build_note(conn: sqlite3.Connection, sid: str) -> dict:
         state = "running" if run.get("status") == "running" else "queued"
         progress = int(run.get("progress") or progress or 0)
     names = _speaker_names(conn, sid)
-    host_id = str(summary.get("host_speaker") or "")
-    streamer = names.get(host_id, "") if host_id else ""
-    if not streamer:
-        first = conn.execute(
-            "SELECT display_name FROM speakers WHERE session_id=? "
-            "ORDER BY speaker_id LIMIT 1", (sid,)).fetchone()
-        streamer = str(first["display_name"] or "") if first else ""
+    roster = identity.roster(conn, sid)
+    # 封面上的「谁」：旧总结的 host_speaker 只用来挑人（它指向的说话人）；
+    # 展示叫什么由 roster 决定——真人名，或者「第 N 位发言人」。
+    lead_id = str(summary.get("host_speaker") or "")
+    entry = (roster.get("by_id") or {}).get(lead_id) if lead_id else None
+    if not entry and lead_id:
+        entry = (roster.get("by_label") or {}).get(names.get(lead_id, ""))
+    if not entry:
+        entries = roster.get("entries") or []
+        entry = entries[0] if entries else None
+    # 有真名就写名字，没有就写「第 N 位发言人」——两者都只是本场指代，
+    # 都不是「主播」。空字符串表示这场连说话人都没有。
+    streamer = str((entry or {}).get("who") or "")
     highlights = store.list_highlights(conn, sid, 20)
     # 收藏的排前面（先给人自己留的），再按分数。来源仍用 source 标明。
     highlights.sort(key=lambda h: (0 if str(h.get("source") or "") in
@@ -118,12 +125,15 @@ def build_note(conn: sqlite3.Connection, sid: str) -> dict:
             "FROM speakers sp LEFT JOIN utterances u ON u.session_id=sp.session_id "
             "AND u.speaker_id=sp.speaker_id WHERE sp.session_id=? "
             "GROUP BY sp.speaker_id ORDER BY secs DESC", (sid,)):
-        speakers.append({"speaker_id": r["speaker_id"],
-                         "label": r["display_name"] or r["speaker_id"],
+        # 「第 N 位发言人」是识别得出的本场称呼（不是模型猜的人名）。
+        who, kind = identity.clean_name(r["display_name"] or r["speaker_id"])
+        if kind != "nickname":
+            who = str(((roster.get("by_id") or {}).get(str(r["speaker_id"]) or "")
+                       or {}).get("who") or who)
+        speakers.append({"speaker_id": r["speaker_id"], "label": who,
                          "n": int(r["n"] or 0),
                          "seconds": round(float(r["secs"] or 0), 1)})
     points = []
-    roster = identity.roster(conn, sid)
     # 笔记页的序号也按时间排：同一场先讲什么、后讲什么，读者要能顺着看下来。
     summary_points = sorted(
         summary.get("points") or [],
@@ -170,10 +180,9 @@ def build_note(conn: sqlite3.Connection, sid: str) -> dict:
     by_speaker = _group_points(points, shape_info, names_by_label)
     _attach_history(conn, points)
     opinion_map = _opinion_map(points, shape_info, names_by_label)
-    # 主持的显示名：形态层判出来的主持优先，其次是模型认的主讲人。
-    host_id = str(shape_info.get("host_id") or "")
-    host_label = names.get(host_id, "") if host_id else ""
-    streamer = streamer or host_label
+    # 「host」这个字段只为兼容现有前端签名，不再代表身份：形态层判出的
+    # host_id 是一个角色位（可能是刚暖完场的人），照它展示会让人以为系统认得主持。
+    # 这里和 streamer 同源，前端也就不会再写「主播：X」。
     rel = _related(conn, sid, summary.get("topics") or [], streamer)
     return {
         "ok": True,
@@ -194,7 +203,7 @@ def build_note(conn: sqlite3.Connection, sid: str) -> dict:
                     "generated_at": summary.get("generated_at") or "",
                     "caveats": summary.get("caveats") or [],
                     "stats": summary.get("stats") or {}},
-        "streamer": streamer, "host": host_label or streamer,
+        "streamer": streamer, "host": streamer,
         "shape": shape_info, "points": points, "by_speaker": by_speaker,
         "opinion_map": opinion_map,
         "highlights": highlights, "bookmarks": marks,
@@ -219,8 +228,9 @@ def _group_points(points: list[dict], shape_info: dict,
 
     - 归属来自 ``claim_speaker``（标签）；认不出的人归到「本场共同讨论」，
       且只在圆桌/问答里才单列，单人场不需要多一层。
-    - 角色取自 ``shape``（主持 / 主讲 / 提问 / 上麦），只影响展示顺序与徽标。
-    - 组内按时间排序，组间按「实质发言量」排，主讲在前。
+    - 角色取自 ``shape``（串场 / 主要发言 / 提问 / 上麦），只是行为位，不是身份；
+      只影响展示顺序与徽标。
+    - 组内按时间排序，组间按「实质发言量」排，主要发言在前。
     """
     if not points:
         return []
@@ -385,7 +395,7 @@ def _opinion_map(points: list[dict], shape_info: dict,
 
 def _related(conn: sqlite3.Connection, sid: str, topics: list[str],
              streamer: str, limit: int = 4) -> list[dict]:
-    """同主播 / 同主题的最近场次。规则匹配，够用且不花模型钱。"""
+    """同一个署名 / 同主题的最近场次。规则匹配，够用且不花模型钱。"""
     out: list[dict] = []
     rows = [dict(r) for r in conn.execute(
         "SELECT s.id,s.title,s.started_at,s.duration_s,"
@@ -400,15 +410,18 @@ def _related(conn: sqlite3.Connection, sid: str, topics: list[str],
             payload = json.loads(r.pop("payload_json") or "{}")
         except (TypeError, ValueError):
             payload = {}
-        same_host = bool(streamer and payload.get("host_name") == streamer)
+        # 只认同名的人：host_name 是模型写的人名（可能是认错的那位），
+        # 位置标签（第 N 位发言人）跨场不同人，不能拿来做「同一个人」。
+        same_person = bool(streamer and payload.get("host_name") == streamer
+                           and not identity.is_positional(streamer))
         common = topic_set & {str(t) for t in (payload.get("topics") or [])}
-        if not same_host and not common:
+        if not same_person and not common:
             continue
         out.append({"session_id": r["id"],
                     "title": payload.get("session_title") or r["title"],
                     "started_at": r["started_at"],
                     "duration_s": float(r["duration_s"] or 0),
-                    "reason": "同一个主播" if same_host else
+                    "reason": "同一位发言人的其他场次" if same_person else
                     ("、".join(sorted(common)[:2]) if common else "相关")})
         if len(out) >= limit:
             break

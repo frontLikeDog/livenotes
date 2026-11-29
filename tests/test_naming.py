@@ -29,10 +29,11 @@ def _session(db) -> str:
                               "started_at": "2026-11-19T21:00:00",
                               "duration_s": 300, "source_mode": "tab"})
     spec = [
+        # 老库里留下的「主播 / 嘉宾1」只是位置标签，同样不算已命名
         ("SPK_00", "主播", 0.0, 90.0, 3, "欢迎来到直播间"),
         ("SPK_01", "小嘎皮", 100.0, 170.0, 3, "账期一到三个月吧"),
         ("SPK_02", "聚类标签 09", 180.0, 240.0, 3, "我补充一个数据"),
-        ("SPK_03", "嘉宾1", 250.0, 270.0, 1, "抽成按什么口径算"),
+        ("SPK_03", "第 4 位发言人", 250.0, 270.0, 1, "抽成按什么口径算"),
     ]
     rows, ids = [], []
     for spk, label, t0, t1, n, text in spec:
@@ -82,7 +83,7 @@ def test_top_speakers_sorted_and_named_flags(db):
     assert by_id["SPK_00"]["named"] is False       # 「主播」是角色，不是名字
     assert by_id["SPK_01"]["named"] is True        # 直播间昵称算已命名
     assert by_id["SPK_02"]["named"] is False       # 聚类标签不算
-    assert by_id["SPK_02"]["label"] == "本场第 3 位上麦者"
+    assert by_id["SPK_02"]["label"] == "第 3 位发言人"
     assert by_id["SPK_02"]["suggestion"]["name"] == "阿哲"
     assert by_id["SPK_02"]["preview"]["t_end"] - by_id["SPK_02"]["preview"]["t_start"] <= 3.0
     assert out["top3"] == {"slots": 3, "named": 1, "rate": round(1 / 3, 4)}

@@ -100,8 +100,21 @@ class FakeFields:
             names = list(self._tables.tables[tid]["fields"])
         else:
             names = [f["field_name"] for f in feishu_publish.FIELD_DEFS]
-        items = [Obj(field_name=n) for n in names]
+        items = [Obj(field_id="fld_" + n, field_name=n) for n in names]
         return Resp(Obj(items=items, has_more=False, page_token=""))
+
+    def update(self, req):
+        self.updates = getattr(self, "updates", []) + [req]
+        tid = str(getattr(req, "table_id", "") or "")
+        body = getattr(req, "request_body", None)
+        new = str(getattr(body, "field_name", "") or "")
+        fid = str(getattr(req, "field_id", "") or "")
+        cur = self.fields_by_table.get(tid)
+        if new and cur:
+            for i, n in enumerate(list(cur)):
+                if "fld_" + n == fid:
+                    cur[i] = new
+        return Resp(Obj())
 
     def create(self, req):
         self.created.append(req)
@@ -1043,3 +1056,24 @@ def test_publish_switch_defaults_on_when_credentials_present(isolated_paths):
         "app_id": "cli_x", "app_secret": "s", "publish_enabled": False}),
         encoding="utf-8")
     assert feishu.load_config()["publish_enabled"] is False
+
+def test_legacy_host_column_is_renamed_in_place(db):
+    """老表里的「主持」列原地改名成「主要发言人」，不并排列出第二列。"""
+    bot = FakeBot()
+    tid = "tbl_sess_legacy"
+    fake = bot.client.bitable.v1.app_table_field
+    fake.fields_by_table[tid] = [f["field_name"] for f in feishu_publish.FIELD_DEFS
+                                 if f["field_name"] != "主要发言人"] + ["主持"]
+    bot.cfg["base_app_token"] = "app_legacy"
+    bot.cfg["base_table_id"] = tid
+    # 老表里「主持」的下文由飞书随 field_id 一起改名，这里只断言列本身
+    err = feishu_publish._ensure_fields(bot.client, "app_legacy", tid)
+    assert not err
+    names = fake.fields_by_table[tid]
+    assert "主持" not in names
+    assert names.count("主要发言人") == 1
+    # 只发了一次 update，没有为「主要发言人」再建一列
+    assert len(getattr(fake, "updates", [])) == 1
+    created = [str(getattr(getattr(r, "request_body", None), "field_name", ""))
+               for r in fake.created]
+    assert "主要发言人" not in created

@@ -157,8 +157,9 @@ def to_note_md(conn: sqlite3.Connection, sid: str) -> str:
         out.append("形态：%s · %d 位说话人" % (shape["label"],
                                              int(shape.get("speaker_count") or 0)))
     if note.get("streamer"):
-        out.append("%s：%s" % ("主持" if shape.get("kind") not in ("", "single")
-                              else "主播", note["streamer"]))
+        # 不写「主播/主持」：那是在替系统宣称一个它没有的身份。
+        # 只写这一场是谁（真人名，或「第 N 位发言人」）。
+        out.append("主要发言人：%s" % note["streamer"])
     out.append("时间：%s　时长：%s" % (s.get("started_at") or "-",
                                     fmt_ts(s.get("duration_s") or 0)))
     out.append("")
@@ -292,7 +293,7 @@ def _pub_clean(text, limit: int = 80) -> str:
 
 
 def _pub_person(who: str, source: str = "") -> str:
-    """展示用的人名。位置标签保持「本场第 N 位上麦者」，不猜名字。"""
+    """展示用的人名。位置标签保持「第 N 位发言人」，不猜名字。"""
     from . import identity
     name = str(who or "").strip()
     if not name:
@@ -317,7 +318,9 @@ def _pub_roster(conn: sqlite3.Connection, sid: str) -> list[dict]:
         entries = identity.roster(conn, sid).get("entries") or []
     except Exception:
         return []
-    return sorted(entries, key=lambda e: (-float(e.get("seconds") or 0),
+    # 按本场编号（首次上麦顺序）排：人物表的数字要顺着读成第 1、第 2、第 3……
+    # 以前按发言时长排，读者看到的是「第 1 位、第 5 位、第 3 位」，会以为是乱序。
+    return sorted(entries, key=lambda e: (int(e.get("slot") or e.get("ordinal") or 0),
                                           int(e.get("ordinal") or 0)))
 
 
@@ -401,7 +404,9 @@ def build_publish(conn: sqlite3.Connection, sid: str) -> dict:
         session.get("started_at") or s.get("started_at"))
     title = ("%s ·「%s」" % (start_full, name)) if start_full else name
     room_name = str(room.get("name") or "")
-    host = str(note.get("host") or note.get("streamer") or "")
+    # 「谁在说话」取 note 里的 streamer（真人名或「第 N 位发言人」）。
+    # 以前这里叫 host，飞书表里还有一列「主持」——那是在替系统认一个它不认识的人。
+    lead = str(note.get("streamer") or "")
     duration_s = float(session.get("duration_s") or 0)
     counts = note.get("counts") or {}
     status_label = _DOC_STATUS.get(state, state)
@@ -419,9 +424,9 @@ def build_publish(conn: sqlite3.Connection, sid: str) -> dict:
         mode = "云端仅采集" if mode in ("", "未知") else ("%s · 仅采集" % mode)
 
     lines = ["# %s%s" % (title, (" · " + shape_short) if shape_short else ""), ""]
-    lines.append("> 房间：%s ｜ 时长：%s ｜ 上麦：%d 人 ｜ 主持：%s" % (
+    lines.append("> 房间：%s ｜ 时长：%s ｜ 上麦：%d 人 ｜ 主要发言人：%s" % (
         room_name or "—", _pub_dur(duration_s), len(roster),
-        _pub_person(host) if host else "—"))
+        _pub_person(lead) if lead else "—"))
     lines.append("> 采集：%s ｜ 状态：%s ｜ 观点 %d 条 ｜ 高光 %d 条" % (
         mode or "—", status_label, int(counts.get("points") or 0),
         int(counts.get("highlights") or 0)))
@@ -558,7 +563,7 @@ def build_publish(conn: sqlite3.Connection, sid: str) -> dict:
             shape_short or "场次"),
         "markdown": body, "state": state, "status_label": status_label,
         "overview": str(summary.get("overview") or ""),
-        "room_name": room_name, "host": _pub_person(host) if host else "",
+        "room_name": room_name, "lead": _pub_person(lead) if lead else "",
         "duration_s": duration_s, "started_at": session.get("started_at") or "",
         "started_ms": start_ms, "shape": shape_short,
         "topics": topics, "counts": {"points": int(counts.get("points") or 0),

@@ -227,7 +227,7 @@ input.p-range:disabled{opacity:.45}
 .toast{position:fixed;bottom:78px;left:50%;transform:translateX(-50%);background:#1f2329;color:#fff;
   padding:8px 16px;border-radius:6px;font-size:12px;opacity:0;pointer-events:none;transition:.25s;z-index:80}
 .toast.show{opacity:1}
-/* 主播画像 */
+/* 发言人画像 */
 .coach-h{display:flex;align-items:center;gap:10px;margin:11px 12px 6px}
 .grade{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;
   font-weight:800;color:#fff;font-size:16px;flex:none}

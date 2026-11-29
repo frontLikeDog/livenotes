@@ -174,8 +174,9 @@ def test_synthetic_pcm_runs_through_the_whole_pipeline(db, fake_engine):
                                          TEXT_A.replace("欧匹西", "OPC").replace("F D E", "FDE")]
     assert [r["speaker_id"] for r in rows] == ["SPK_00", "SPK_01", "SPK_00"]
     assert [round(r["t_start"], 1) for r in rows] == [0.0, 2.8, 5.6]
-    assert {r["speaker_label"] for r in rows if r["speaker_id"] == "SPK_00"} == {"主播"}
-    assert {r["speaker_label"] for r in rows if r["speaker_id"] == "SPK_01"} == {"嘉宾"}
+    # 实时链路只给本场编号，不再替用户判断谁是「主播/嘉宾」。
+    assert {r["speaker_label"] for r in rows if r["speaker_id"] == "SPK_00"} == {"第 1 位发言人"}
+    assert {r["speaker_label"] for r in rows if r["speaker_id"] == "SPK_01"} == {"第 2 位发言人"}
     assert store.count_embeddings(db, s.id) == 3
     assert store.count_utterances(db, {"session_id": s.id}) == 3
 
@@ -184,7 +185,7 @@ def test_synthetic_pcm_runs_through_the_whole_pipeline(db, fake_engine):
     assert set(speakers) == {"SPK_00", "SPK_01"}
     assert speakers["SPK_00"]["count"] == 2
     assert speakers["SPK_00"]["seconds"] == pytest.approx(4.0, abs=0.1)
-    assert speakers["SPK_01"]["label"] == "嘉宾"
+    assert speakers["SPK_01"]["label"] == "第 2 位发言人"
     if store.FTS_TRIGRAM:
         assert [r["speaker_id"] for r in
                 store.query_utterances(db, {"session_id": s.id, "q": "FDE"})] == [
@@ -194,7 +195,8 @@ def test_synthetic_pcm_runs_through_the_whole_pipeline(db, fake_engine):
 
     transcript = store.session_transcript(db, s.id)
     assert [(r["speaker_label"], r["text"]) for r in transcript] == [
-        ("主播", rows[0]["text"]), ("嘉宾", TEXT_B), ("主播", rows[2]["text"])]
+        ("第 1 位发言人", rows[0]["text"]), ("第 2 位发言人", TEXT_B),
+        ("第 1 位发言人", rows[2]["text"])]
 
 
 def test_feed_rejects_audio_after_stop(db, fake_engine):

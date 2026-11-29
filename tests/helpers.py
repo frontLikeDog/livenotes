@@ -33,7 +33,7 @@ def add_rows(conn, sid: str, rows: list[dict]) -> list[int]:
             "t_start": float(i * 5),
             "t_end": float(i * 5 + 2),
             "speaker_id": "SPK_00",
-            "speaker_label": "主播",
+            "speaker_label": "第 1 位发言人",
             "text": "默认发言内容",
             "asr_conf": 0.9,
             "overlap": 0,
@@ -49,7 +49,7 @@ def add_rows(conn, sid: str, rows: list[dict]) -> list[int]:
 
 
 def utt_row(i: int, text: str, *, t: float | None = None, speaker: str = "SPK_00",
-            label: str = "主播", **kw: Any) -> dict:
+            label: str = "第 1 位发言人", **kw: Any) -> dict:
     t = float(i * 10) if t is None else float(t)
     return {
         "t_start": t, "t_end": t + 2.0,
@@ -63,7 +63,7 @@ def feats(t: float, *, score: float = 2.0, info: float = 0.0, arousal: float = 0
     base = {
         "id": int(t),
         "t_start": float(t), "t_end": float(t) + 2.0, "peak_t": float(t),
-        "speaker_id": "SPK_00", "speaker_label": "主播", "text": text,
+        "speaker_id": "SPK_00", "speaker_label": "第 1 位发言人", "text": text,
         "topic": "", "value_tag": "normal", "category": "substantive",
         "chars": chars, "num": 0, "concl": 0, "qa": 0, "shift": 0,
         "interrupt": 0, "burst": 0, "rate": 4.0, "rms": None,
