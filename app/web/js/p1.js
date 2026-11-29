@@ -120,11 +120,18 @@
     failed: ['没能生成', 'is-failed'],
     stale: ['内容有更新', '']
   };
+  // 进度百分比：非数字按 0，收敛到 0~100 的整数。
+  function progressPct(progress) {
+    var n = parseFloat(progress);
+    if (!isFinite(n)) n = 0;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
   function noteState(state, progress) {
     var row = NOTE_STATES[String(state || '')] || ['未知状态', 'is-empty'];
     var label = row[0];
-    if (state === 'running' && progress != null) label += ' ' + progress + '%';
-    return { label: label, cls: row[1] };
+    // 「生成中」的卡片始终显示当前进度百分比数字（0%~100%）。
+    if (state === 'running') label += ' ' + progressPct(progress) + '%';
+    return { label: label, cls: row[1], progress: progressPct(progress) };
   }
 
   function metric(event, data) {
@@ -810,7 +817,7 @@
   P1.fmtDay = fmtDay; P1.relTime = relTime;
   P1.tone = tone; P1.initial = initial;
   P1.platformName = platformName; P1.sourceName = sourceName;
-  P1.noteState = noteState; P1.metric = metric;
+  P1.noteState = noteState; P1.progressPct = progressPct; P1.metric = metric;
   P1.nav = nav; P1.noteUrl = noteUrl; P1.goNote = goNote; P1.playUrl = playUrl;
   P1.download = download; P1.toast = toast;
   P1.openSearch = openSearch; P1.closeSearch = closeSearch;
