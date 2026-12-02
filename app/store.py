@@ -2314,6 +2314,34 @@ def list_llm_jobs(limit: int = 50, session_id: str | None = None) -> list[dict]:
         conn.close()
 
 
+def find_analysis_job_for_run(run_id: str) -> dict | None:
+    """按 payload 里的 run_id 反查 AI 分析任务台账。
+
+    进程重启后内存里的 run→job 映射没了，只能靠台账回答"这条 run 还归不归某个任务管"。
+    先用 LIKE 粗筛（run_id 落在 payload_json 里），再逐条比对解析后的 run_id：
+    LIKE 里的 `_` 是通配符，不能拿它当严格匹配用。
+    """
+    if not run_id:
+        return None
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM llm_jobs WHERE kind='analysis_run' AND payload_json LIKE ? "
+            "ORDER BY rowid DESC LIMIT 20", ("%" + run_id + "%",)).fetchall()
+    finally:
+        conn.close()
+    for row in rows:
+        d = dict(row)
+        try:
+            payload = json.loads(d.pop("payload_json") or "{}")
+        except ValueError:
+            continue
+        if str(payload.get("run_id") or "") == run_id:
+            d["payload"] = payload
+            return d
+    return None
+
+
 def mark_interrupted_llm_jobs() -> int:
     """进程退出时还在 queued/running 的任务，下次启动标记成 failed，允许重试。"""
     conn = connect()

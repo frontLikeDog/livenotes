@@ -362,3 +362,25 @@ def test_delete_session_removes_children(seeded):
         assert n == 0, table
     # 跨场次搜索不会残留已删除场次
     assert store.search_all(seeded, "OPC") == []
+
+
+def test_find_analysis_job_for_run_matches_exact_run_id(db):
+    """run_id 由本进程生成，但 LIKE 里的 `_` 是通配符：必须再按解析后的 run_id 精确比对。"""
+    def add(jid, run_id, status="queued"):
+        store.create_llm_job({
+            "id": jid, "kind": "analysis_run", "session_id": SID,
+            "fingerprint": "fp_" + jid,
+            "payload_json": json.dumps({"run_id": run_id, "kind": "full"}),
+            "status": status, "priority": 1, "attempts": 0, "error": "",
+            "created_at": store.now(), "updated_at": store.now(),
+        })
+
+    add("job_a", "runX2026_abc")
+    add("job_b", "runX2026_xyz", status="running")
+
+    got = store.find_analysis_job_for_run("runX2026_xyz")
+    assert got is not None and got["id"] == "job_b" and got["status"] == "running"
+    assert got["payload"]["run_id"] == "runX2026_xyz"
+    assert store.find_analysis_job_for_run("runX2026_nope") is None
+    assert store.find_analysis_job_for_run("") is None
+
