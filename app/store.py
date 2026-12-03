@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -545,11 +546,45 @@ END;
 NOTE_INDEX_VERSION = "1"
 
 
+#: 切 WAL 时进程内串行，避免自己人跟自己人抢排它锁。
+_WAL_LOCK = threading.Lock()
+
+
+def _journal_mode(conn: sqlite3.Connection) -> str:
+    """读当前 journal 模式。读这个 pragma 不拿排它锁，并发写的时候也能问。"""
+    try:
+        row = conn.execute("PRAGMA journal_mode").fetchone()
+    except sqlite3.OperationalError:
+        return ""
+    return str(row[0] or "").lower() if row else ""
+
+
+def _ensure_wal(conn: sqlite3.Connection) -> None:
+    """把库切到 WAL 模式。已经是 WAL 就不动。
+
+    `PRAGMA journal_mode=WAL` 要拿排它锁，而且不吃 connect() 的 timeout 和 busy_timeout：
+    别的连接正好在写时它立刻抛 `database is locked`。上一场取消/重启遗留的后台线程
+    （比如断流预警里 `logs.log_event` → `record_metric_event`）会在下一个连接开库时
+    撞上，把「开库」这一步随机炸掉。所以先读模式（读不抢锁），确实不是 WAL 才在进程内
+    串行切一次；切不动就按原模式先跑。journal_mode 是库级持久属性，下一次开库抢到锁会
+    自动补上，留在原模式只影响并发读写性能，不影响正确性——切 WAL 失败不该连连接一起废。
+    """
+    if _journal_mode(conn) == "wal":
+        return
+    with _WAL_LOCK:
+        if _journal_mode(conn) == "wal":
+            return
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            pass
+
+
 def connect() -> sqlite3.Connection:
     ensure_dirs()
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    _ensure_wal(conn)
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
@@ -2312,6 +2347,34 @@ def list_llm_jobs(limit: int = 50, session_id: str | None = None) -> list[dict]:
         return [dict(r) for r in conn.execute(sql, args)]
     finally:
         conn.close()
+
+
+def find_analysis_job_for_run(run_id: str) -> dict | None:
+    """按 payload 里的 run_id 反查 AI 分析任务台账。
+
+    进程重启后内存里的 run→job 映射没了，只能靠台账回答"这条 run 还归不归某个任务管"。
+    先用 LIKE 粗筛（run_id 落在 payload_json 里），再逐条比对解析后的 run_id：
+    LIKE 里的 `_` 是通配符，不能拿它当严格匹配用。
+    """
+    if not run_id:
+        return None
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM llm_jobs WHERE kind='analysis_run' AND payload_json LIKE ? "
+            "ORDER BY rowid DESC LIMIT 20", ("%" + run_id + "%",)).fetchall()
+    finally:
+        conn.close()
+    for row in rows:
+        d = dict(row)
+        try:
+            payload = json.loads(d.pop("payload_json") or "{}")
+        except ValueError:
+            continue
+        if str(payload.get("run_id") or "") == run_id:
+            d["payload"] = payload
+            return d
+    return None
 
 
 def mark_interrupted_llm_jobs() -> int:

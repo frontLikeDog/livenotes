@@ -37,7 +37,7 @@ HTTP / 下播回调 / AI 分析
 而是排队成 `analysis_run` 任务，run 里的每次模型调用仍各自去抢全局并发槽
 （`LIVENOTES_LLM_CONCURRENCY`），所以多个 run 并行时总请求数依然有上限。
 run 的阶段进度照旧写 `analysis_runs`，前端轮询 `/api/analysis/status` 不受影响；
-排队期间状态是 `queued`，只有对应的调度任务已经结束且长时间没有进度才会标 `interrupted`。
+排队期间状态是 `queued`。判活要**两个证据**：只有「调度器里查不到这条任务（或它已经 `failed` / `cancelled` / `succeeded`）」**且**「租约过期」（`LEASE_SECONDS` 内没有任何进度写入）才标 `interrupted`；调度任务还活着时，模型一次调用再久也不会被判死。取消则直接落 `canceled` 终态，不依赖进程内的 Event 是否还在。
 
 HTTP 请求会等任务完成（最多 `LIVENOTES_LLM_TASK_TIMEOUT` 秒）。超时返回 **504 + `job_id`**，
 任务仍在后台跑；前端可以拿 `job_id` 去 `/api/jobs` 查，而不是假装成功。

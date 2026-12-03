@@ -261,7 +261,7 @@ CREATE TABLE analysis_runs(
 
 | 文件 | 改动 |
 |---|---|
-| `app/analysis_job.py`（新增） | `STAGES` 阶段表、`start()` / `status()` / `cancel()`、后台线程 `_worker`、分批进度、取消与续跑、僵尸任务判活（10 分钟无进度判中断） |
+| `app/analysis_job.py`（新增） | `STAGES` 阶段表、`start()` / `status()` / `cancel()`、后台线程 `_worker`、分批进度、取消与续跑、僵尸任务判活（**调度任务 + 租约双确认**：调度任务已结束/查不到 **且** 租约过期才判中断，不再用固定 10 分钟超时） |
 | `app/store.py` | 新表 `analysis_runs`；启动时把上次遗留的 `queued/running` 收尾成 `interrupted`；`create_run` / `get_run` / `update_run` / `get_latest_run` / `get_active_run` / `list_runs` |
 | `app/server.py` | `POST /api/analysis/start`、`GET /api/analysis/status`、`POST /api/analysis/cancel`、`GET /api/analysis/runs` |
 | `app/web/index.html` | 「AI 分析」主按钮 + 进度条（阶段 / 百分比 / 取消）＋ 刷新后 `resumeRun()` 接上进度；原「生成总结」降为按当前维度生成 |

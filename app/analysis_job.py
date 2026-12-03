@@ -18,6 +18,13 @@ UI 只负责发起和轮询，跑多久、跑到哪、断了怎么办，都由 r
   某一段抛错 → 记在该段上，后一段照常跑（P1 挂了 P2 会自己兜底提主题，
   P2 挂了 P3 仍能把已有标签汇总出来）→ 整体状态 partial 而不是 failed；
   只有全挂才是 failed。已经写进库的结果不回滚，随时可用。
+
+判活与取消（状态机）：
+  run 的 active 状态必须由「调度任务 + 租约」两个证据一起判，不能只看时间戳。
+  调度任务还在队列里/正在跑，就说明线程活着——哪怕模型一次调用很久没写进度；
+  进程被杀的场景里内存里的任务表全空了，只剩 llm_jobs 台账能回答"它归谁"。
+  取消则相反：用户点了取消，库里的状态必须立刻落到 canceled 终态，绝不能再让
+  前端看到"排队中"——所以 cancel() 不依赖进程内的 Event 是否存在。
 """
 from __future__ import annotations
 
@@ -36,10 +43,11 @@ STAGES: dict[str, list[tuple[str, str]]] = {
 }
 
 _EVENTS: dict[str, threading.Event] = {}
-_RUN_JOBS: dict[str, str] = {}          # run_id -> scheduler job id（排队时防误判超时）
-_LOCK = threading.Lock()
+_RUN_JOBS: dict[str, str] = {}          # run_id -> scheduler job id（判活的第二条线索）
+_LOCK = threading.RLock()               # start() 里持锁调用 _reap_dead()，必须是可重入锁
 
-STALE_SECONDS = 600          # 10 分钟没有任何进度更新 = 线程已经没了
+LEASE_SECONDS = 600          # 租约：worker 每写一次进度就续一次，多久没动静算"可能失联"
+ALIVE_JOB_STATES = ("queued", "running")
 PCT_LO, PCT_HI = 3, 97       # 两头留一点给"排队"和"收尾"
 
 
@@ -83,6 +91,9 @@ def start(conn, sid: str, kind: str = "full") -> dict:
     # 两次点击各自一个线程，只查不锁的话两边都看到"没有在跑"，就会同一场跑两条、
     # 烧两份 token，还互相覆盖进度。
     with _LOCK:
+        # 先给上一轮死掉的 run 收尾：否则它会一直占着"这一场已有在跑的任务"这个位置，
+        # 用户再点也只会拿回那条僵尸 run，怎么看都是"排队中"。
+        _reap_dead(conn, sid)
         active = store.get_active_run(conn, sid)
         if active:
             return {"run": active, "already": True}
@@ -98,6 +109,7 @@ def start(conn, sid: str, kind: str = "full") -> dict:
                 priority=scheduler.PRIORITY_ANALYSIS, cache_ttl=0)
         except Exception as e:
             _EVENTS.pop(run["id"], None)
+            _RUN_JOBS.pop(run["id"], None)
             store.update_run(conn, run["id"], status="failed", error=str(e)[:300],
                              message="排队失败：%s" % e, finished_at=store.now())
             raise
@@ -201,8 +213,13 @@ def _worker(run_id: str, sid: str, kind: str, ev: threading.Event) -> None:
     done_any = False
     try:
         # 连接放在 try 里：连不上库也要走到 finally，否则 _EVENTS 里那条永远不会被
-        # 清掉，run 会一直挂在 queued，只能等 10 分钟的僵尸清理。
+        # 清掉，run 会一直挂在 queued，只能等判活逻辑把它收尾。
         conn = store.connect()
+        current = store.get_run(conn, run_id)
+        if not current or not current.get("active"):
+            # 排队时用户就取消了 / 重启时已经被收尾 / 已经跑完了：不要再写回 running。
+            # 否则被取消的 run 会被"复活"，重启收尾过的 run 又会卡在 running。
+            return
         store.update_run(conn, run_id, status="running", started_at=store.now(),
                          message="开始分析…", progress=2)
         n = len(stages)
@@ -233,6 +250,13 @@ def _worker(run_id: str, sid: str, kind: str, ev: threading.Event) -> None:
             status, msg = "partial", "部分完成：" + "；".join(errors)
         else:
             status, msg = "done", "分析完成"
+        cur_status = (store.get_run(conn, run_id) or {}).get("status")
+        if cur_status == "interrupted":
+            # 判活逻辑已经把这条 run 收尾了（另一条路径），别用"完成"把它覆盖回去。
+            return
+        if status != "canceled" and cur_status == "canceled":
+            # 取消发生在收尾判断之后：用户点击的终态优先，别被"完成"覆盖回去。
+            status, msg = "canceled", "已取消（已经跑完的部分保留）"
         store.update_run(conn, run_id, status=status,
                          progress=0 if status == "canceled" else 100,
                          message=msg, usage_json=usage, error="；".join(errors),
@@ -240,9 +264,12 @@ def _worker(run_id: str, sid: str, kind: str, ev: threading.Event) -> None:
     except Exception as e:                    # 兜底：别把 run 永远挂在 running
         traceback.print_exc()
         try:
-            store.update_run(conn, run_id, status="failed", error=str(e)[:300],
-                             message="分析异常：%s" % e, finished_at=store.now(),
-                             stages_json=stages)
+            # 已经有终态（用户取消 / 判活收尾）就别改回 failed。
+            cur = (store.get_run(conn, run_id) or {}).get("status") if conn is not None else None
+            if cur in ("queued", "running"):
+                store.update_run(conn, run_id, status="failed", error=str(e)[:300],
+                                 message="分析异常：%s" % e, finished_at=store.now(),
+                                 stages_json=stages)
         except Exception:
             pass
     finally:
@@ -274,41 +301,105 @@ def _run_job(sid: str, payload: dict) -> None:
 scheduler.register("analysis_run", _run_job)
 
 
-def _is_stale(run: dict) -> bool:
+def _lease_expired(run: dict) -> bool:
+    """租约 = 最后一次进度写入（update_run 会自动刷新 updated_at）。
+
+    它只回答"多久没动静了"，不单独判死：进程被杀时没人续约，但调度任务也可能
+    还在队列里等（比如重启后从台账重试）。两个证据都指向"没人管它"才收尾。
+    """
     ts = run.get("updated_at") or run.get("started_at") or run.get("created_at") or ""
     try:
-        return (datetime.now() - datetime.fromisoformat(ts)).total_seconds() > STALE_SECONDS
+        return (datetime.now() - datetime.fromisoformat(ts)).total_seconds() > LEASE_SECONDS
     except (ValueError, TypeError):
         return False
+
+
+def _job_state(run_id: str) -> str | None:
+    """这条 run 对应的调度任务现在是什么状态；查不到返回 None。
+
+    三条线索依次用：内存里的 run→job 映射 → 调度器内存任务表 → llm_jobs 台账
+    （进程重启后内存里什么都没有，只剩台账记得 payload.run_id）。
+    """
+    with _LOCK:
+        job_id = _RUN_JOBS.get(run_id)
+    if job_id:
+        job = scheduler.SCHEDULER.get(job_id)
+        if job is not None:
+            return str(getattr(job, "status", "") or "") or None
+        row = store.get_llm_job(job_id)
+        return str((row or {}).get("status") or "") or None
+    row = store.find_analysis_job_for_run(run_id)
+    return str((row or {}).get("status") or "") or None
+
+
+def _judge(conn, run: dict) -> dict:
+    """给一条 active run 定生死：调度任务还活着就绝不算死。
+
+    只有「调度器/台账里都没有这条任务，或它已经 failed/cancelled/succeeded」**并且**
+    「租约也过期了」时，才把 run 收尾成 interrupted——这就是双确认。
+    """
+    if not _lease_expired(run):
+        # 租约还在：先不查台账（status 每 900ms 轮询一次，能省一次开库）。
+        return run
+    state = _job_state(run["id"])
+    if state in ALIVE_JOB_STATES:
+        return run
+    if state is None:
+        detail = "调度器里已经没有这条任务，租约也过期了"
+    elif run.get("status") == "queued":
+        detail = "排队中没能执行（调度任务已 %s）" % state
+    else:
+        detail = "运行中断（调度任务已 %s，且长时间没有进度）" % state
+    msg = "任务已中断：%s" % detail
+    store.update_run(conn, run["id"], status="interrupted", progress=0,
+                     message=msg, error=msg, finished_at=store.now())
+    with _LOCK:
+        ev = _EVENTS.pop(run["id"], None)
+        _RUN_JOBS.pop(run["id"], None)
+    if ev is not None:
+        # 万一 worker 其实还在（只是长时间没写进度），也让它在下个批次边界停下，
+        # 别一边判了中断、一边又跑完把状态改回去。
+        ev.set()
+    return store.get_run(conn, run["id"]) or run
+
+
+def _reap_dead(conn, sid: str) -> None:
+    """把这一场已经没人管的 active run 收尾。调用方需持有 _LOCK。"""
+    run = store.get_active_run(conn, sid)
+    if run:
+        _judge(conn, run)
 
 
 def status(conn, sid: str, run_id: str | None = None) -> dict:
     run = store.get_run(conn, run_id) if run_id else store.get_latest_run(conn, sid)
     if run and run["active"]:
-        # 排队中被调度器压着不等于线程死了：先看它的 job 还在不在。
-        # 只有 job 已经结束/丢失，且长时间没有进度，才标 interrupted。
-        job_id = _RUN_JOBS.get(run["id"])
-        job = scheduler.SCHEDULER.get(job_id) if job_id else None
-        queued_alive = (run.get("status") == "queued" and job is not None
-                        and job.status in ("queued", "running"))
-        if not queued_alive and _is_stale(run):
-            # 线程已经不在了（进程被杀、机器睡眠），别让前端一直转圈
-            store.update_run(conn, run["id"], status="interrupted", progress=0,
-                             message="任务已中断（长时间没有进度）",
-                             error="任务已中断（长时间没有进度）", finished_at=store.now())
-            run = store.get_run(conn, run["id"])
+        run = _judge(conn, run)
     return {"run": run, "active": bool(run and run["active"])}
 
 
 def cancel(conn, sid: str) -> dict:
+    """取消 = 库里立刻落终态，不依赖进程内那个 Event 还在不在。
+
+    以前这里"有 Event 就 set、没 Event 就写 interrupted"：进程重启后 Event 必然
+    没了，而 worker 又可能已经把 run 重新写成 running，于是一条已经取消的 run
+    会一直显示"排队中"。现在两条路都要走到同一个终态。
+    """
     run = store.get_active_run(conn, sid)
     if not run:
         return {"ok": False, "reason": "没有正在跑的任务"}
     with _LOCK:
         ev = _EVENTS.get(run["id"])
-    if ev:
-        ev.set()                      # 线程会在下一个批次边界停下
-    else:
-        store.update_run(conn, run["id"], status="interrupted", finished_at=store.now(),
-                         error="任务线程已不存在", message="已中断")
+        latest = store.get_run(conn, run["id"]) or run
+        stages = latest.get("stages") or []
+        for s in stages:
+            if s.get("status") in ("running", "pending"):
+                s["status"] = "canceled"
+        # 先写终态：不管 worker 在哪一步、还在不在，前端下一次轮询就是"已取消"。
+        # 已经跑完的阶段和已写进库的分析结果都保留，下一轮 start 会自己重算。
+        store.update_run(conn, run["id"], status="canceled", progress=0,
+                         message="已取消（已经跑完的部分保留）",
+                         stages_json=stages, finished_at=store.now())
+        if ev is not None:
+            ev.set()                  # 正在跑的 worker 会在下一个批次边界停下
+        _RUN_JOBS.pop(run["id"], None)
     return {"ok": True, "run_id": run["id"]}

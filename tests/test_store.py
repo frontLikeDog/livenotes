@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 
 import pytest
 from helpers import add_rows, add_session, feats, utt_row
@@ -362,3 +363,59 @@ def test_delete_session_removes_children(seeded):
         assert n == 0, table
     # 跨场次搜索不会残留已删除场次
     assert store.search_all(seeded, "OPC") == []
+
+
+def test_find_analysis_job_for_run_matches_exact_run_id(db):
+    """run_id 由本进程生成，但 LIKE 里的 `_` 是通配符：必须再按解析后的 run_id 精确比对。"""
+    def add(jid, run_id, status="queued"):
+        store.create_llm_job({
+            "id": jid, "kind": "analysis_run", "session_id": SID,
+            "fingerprint": "fp_" + jid,
+            "payload_json": json.dumps({"run_id": run_id, "kind": "full"}),
+            "status": status, "priority": 1, "attempts": 0, "error": "",
+            "created_at": store.now(), "updated_at": store.now(),
+        })
+
+    add("job_a", "runX2026_abc")
+    add("job_b", "runX2026_xyz", status="running")
+
+    got = store.find_analysis_job_for_run("runX2026_xyz")
+    assert got is not None and got["id"] == "job_b" and got["status"] == "running"
+    assert got["payload"]["run_id"] == "runX2026_xyz"
+    assert store.find_analysis_job_for_run("runX2026_nope") is None
+    assert store.find_analysis_job_for_run("") is None
+
+
+def test_connect_survives_journal_mode_blocked_by_writer(isolated_paths):
+    """别的连接正在写时开库不能炸：切 WAL 抢不到排它锁要能降级，不能连连接一起废掉。
+
+    `PRAGMA journal_mode=WAL` 不吃 connect() 的 timeout / busy_timeout，撞上并发写会立刻
+    抛 `database is locked`。真机上就是「取消/重启后遗留的后台线程还在写，主线程开新库」。
+    """
+    conn = store.connect()
+    store.init_db(conn)
+    conn.close()
+    # 退回 delete 模式，模拟还没切过 WAL 的库（CI 上每个用例都是新建的库，就看这个）。
+    switch = sqlite3.connect(str(store.DB_PATH))
+    switch.execute("PRAGMA journal_mode=DELETE")
+    switch.close()
+
+    writer = sqlite3.connect(str(store.DB_PATH), timeout=15)
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute("INSERT INTO speakers(session_id,speaker_id,display_name) "
+                   "VALUES ('S_LOCK','SPK_99','占位')")
+    try:
+        again = store.connect()          # 修之前这里直接抛 database is locked
+        try:
+            assert again.execute("SELECT COUNT(*) FROM speakers").fetchone()[0] == 0
+        finally:
+            again.close()
+    finally:
+        writer.rollback()
+        writer.close()
+
+    conn = store.connect()               # 写锁释放后正常切回 WAL
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    finally:
+        conn.close()
