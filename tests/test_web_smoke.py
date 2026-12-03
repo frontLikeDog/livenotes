@@ -57,6 +57,56 @@ def test_static_assets_exist():
     assert not missing, "引用了不存在的静态资源：\n" + "\n".join(missing)
 
 
+def test_room_action_copy_is_distinct():
+    """四个动作的文案必须互不混淆，且两边都能看到四个入口（docs/28 §113-133）。
+
+    停止采集 = 只结束这一路录制；移除房间 = 只移出在听列表；
+    移入回收站 = 软删除、可还原；彻底删除 = 不可恢复、但已生成的笔记保留。
+    文案一旦串味，用户就分不清「只是不听了」「软删除能找回」「真的删干净」。
+    """
+    def read(*parts):
+        return (ROOT.joinpath(*parts)).read_text(encoding="utf-8")
+
+    rooms_ui = "".join(read("app", "web", "js", "rooms", f) for f in (
+        "render.js", "actions.js", "detail.js"))
+    index_ui = read("app", "web", "js", "index", "session.js")
+
+    for label in ("停止采集", "移除房间", "移入回收站", "彻底删除"):
+        assert label in rooms_ui, "房间卡缺少「%s」入口" % label
+        assert label in index_ui, "工作台场次卡缺少「%s」入口" % label
+
+    # 「删除房间」这种含糊说法会让人以为停止 = 删除，两处都不许出现。
+    for ui in (rooms_ui, index_ui):
+        assert "删除房间" not in ui
+
+    # 四个确认弹层各自把边界说清：不能只说「删除」，也不能把可还原说成不可恢复。
+    assert "不可恢复" in rooms_ui and "不会彻底删除" in rooms_ui
+    assert "笔记" in rooms_ui and ("仍可打开" in rooms_ui or "仍然能打开" in rooms_ui)
+    # 录音中不给删除入口：先停止采集（服务端也会 409 兜底）。
+    assert "先停止采集" in rooms_ui
+
+    # 工作台场次卡同样要把边界说清；停止后那一路要如实标成「已停止」，
+    # 不能因为房间还留在列表里就继续暗示它在听。
+    assert "先停止采集" in index_ui
+    assert "不可恢复" in index_ui and "不会彻底删除" in index_ui
+    assert "已停止" in index_ui
+    assert "这里不给入口" not in index_ui
+
+    # 软删除的落点是回收站，且文件中心仍是显式的还原/彻底删除出口。
+    files_ui = read("app", "web", "files.html")
+    assert "彻底删除" in files_ui
+    assert "还原" in files_ui
+
+    # 「可找回」不能只写在文案里：回收站里的场次要在原处就有还原入口，
+    # 不用用户自己去找文件中心的 tab。
+    assert "data-act=\"restore\"" in rooms_ui
+    assert "data-lact=\"restore\"" in rooms_ui
+    # 彻底删除后场次从工作台/笔记库一起消失，笔记只能靠房间卡回得去。
+    assert "/note?session_id=" in rooms_ui
+    assert "hasNote" in rooms_ui and "has_note" in read(
+        "app", "web", "js", "rooms", "data.js")
+
+
 def test_js_files_parse(tmp_path):
     """app/web 下的 .js 用 Node 解析一遍。
 

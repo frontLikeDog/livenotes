@@ -51,6 +51,14 @@ import { render, roomById } from './render.js';
       stageNote: room.stage_note || "",
       saved: !!room.saved,
       hasRecording: !!room.has_recording,
+      // 这一路引用的场次已经被移入回收站：卡片照样列四个动作，但「移入回收站」
+      // 变成置灰的「已在回收站」，避免重复点；要还原去文件中心。
+      trashed: !!room.trashed,
+      // 场次已被彻底删除：录音和逐字稿都没了，删除类按钮置灰，只留「移除房间」。
+      purged: !!room.purged,
+      // 这一场还留有生成过的笔记：彻底删除后工作台和笔记库都看不到它了，
+      // 卡片据此给出「打开笔记」入口，否则用户就只能靠记住链接。
+      hasNote: !!room.has_note,
       // 服务重启时被收口的房间：落成 stopped，但和用户主动停止要分开展示。
       interrupted: !!room.interrupted,
       // 采集代理通过 /api/rooms/state 上报的引擎（direct / shared / per_room），

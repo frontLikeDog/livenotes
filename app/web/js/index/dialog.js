@@ -6,9 +6,47 @@ import { L, liveWs } from './live.js';
 import { paintSubs } from './subs.js';
 let dlgResolve=null;
 function dlgOpen(){return $('#dlgMask').classList.contains('show')}
+/* 同一个 #dlgMask 承载两种模式：文本输入和纯确认。每次打开都按模式重绑
+   #dlgOk / #dlgCancel / #dlgMask / #dlgInput，避免上一模式的语义漏到下一次。 */
+function bindDlgText(){
+  $('#dlgInput').style.display='';
+  $('#dlgOk').textContent='确定';
+  $('#dlgOk').classList.remove('danger');
+  $('#dlgOk').onclick=()=>closeDlg($('#dlgInput').value.trim()||null);
+  $('#dlgCancel').onclick=()=>closeDlg(null);
+  $('#dlgMask').onclick=e=>{if(e.target.id==='dlgMask')closeDlg(null)};
+  $('#dlgInput').onkeydown=e=>{
+    if(e.key==='Enter'){e.preventDefault();closeDlg($('#dlgInput').value.trim()||null)}
+    else if(e.key==='Escape'){e.preventDefault();closeDlg(null)}
+  };
+}
+/* 只确认、不输入：回到 true，取消/点遮罩/Esc 回到 false。
+   危险动作用 danger 把主按钮改成红色，文案由调用方给定，绝不默认「删除」。 */
+function askConfirm({title,desc='',okText='确定',cancelText='取消',danger=false}){
+  return new Promise(res=>{
+    if(dlgResolve)closeDlg(null);
+    dlgResolve=res;
+    $('#dlgTitle').textContent=title||'';
+    $('#dlgDesc').textContent=desc||'';
+    $('#dlgInput').style.display='none';
+    $('#dlgInput').onkeydown=null;
+    $('#dlgSug').innerHTML='';
+    $('#dlgOk').textContent=okText;
+    $('#dlgOk').classList.toggle('danger',!!danger);
+    $('#dlgOk').onclick=()=>closeDlg(true);
+    $('#dlgCancel').textContent=cancelText;
+    $('#dlgCancel').onclick=()=>closeDlg(false);
+    $('#dlgMask').onclick=e=>{if(e.target.id==='dlgMask')closeDlg(false)};
+    $('#dlgMask').classList.add('show');
+    setTimeout(()=>{$('#dlgOk').focus()},30);
+  });
+}
 function askText({title,desc,value='',placeholder='',suggest=[],groups=[]}){
   return new Promise(res=>{
+    if(dlgResolve)closeDlg(null);
     dlgResolve=res;
+    bindDlgText();
+    $('#dlgCancel').textContent='取消';
     $('#dlgTitle').textContent=title||'';
     $('#dlgDesc').textContent=desc||'';
     $('#dlgInput').value=value;
@@ -113,4 +151,4 @@ function expDownload(fmt){
 }
 /* ---------------- 设置：大模型（多档案） ---------------- */
 
-export { askText, closeDlg, dlgOpen, dlgResolve, expDownload, paintCineSub, toggleCineSub, wsCinema, wsFont, wsFull, wsRejectHint, wsRename };
+export { askConfirm, askText, closeDlg, dlgOpen, dlgResolve, expDownload, paintCineSub, toggleCineSub, wsCinema, wsFont, wsFull, wsRejectHint, wsRename };

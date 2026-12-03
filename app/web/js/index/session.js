@@ -2,7 +2,7 @@
 // 改动请只动本文件；跨模块依赖看下面的 import。
 
 import { $, $$, S, api, emitHost, esc, fmt, notifyParent, post, toast } from './core.js';
-import { askText } from './dialog.js';
+import { askConfirm, askText } from './dialog.js';
 import { refresh, renderFilters, renderMarksBar, renderTimePresets, updateTimeLabel } from './filters.js';
 import { L } from './live.js';
 import { loadAudio } from './player.js';
@@ -60,6 +60,108 @@ async function renameSession(id){
     toast('已改名为「'+name+'」');
   }catch(e){toast('改名失败：'+e.message)}
 }
+/* 移到回收站是软删除：音频一起进 data/trash，逐字稿和总结保留，
+   随时能在文件中心还原。它和下面的「彻底删除」是两个独立入口，文案不能混。 */
+async function trashSession(id){
+  if(!id)return;
+  const s=S.sessions.find(x=>x.id===id)||{};
+  const ok=await askConfirm({
+    title:'移到回收站？',
+    desc:`「${s.title||'这一场'}」的音频会一起移入回收站，逐字稿和总结保留。可以在文件中心还原。`,
+    okText:'移到回收站',
+    cancelText:'先留着',
+    danger:true
+  });
+  if(!ok)return;
+  const wasCurrent=id===S.session;
+  try{
+    await post('/api/library/trash',{session_id:id});
+    if(wasCurrent)S.session='';
+    await loadSessions();
+    if(wasCurrent){
+      // loadSessions 已经按「最好的那一场」填回 S.session；这里再清一次，
+      // 让 selectSession 真的跑一轮，正文/播放器才不会停在已移入回收站的场次上。
+      const next=S.session;
+      S.session='';
+      if(next)await selectSession(next);
+      else{history.replaceState(null,'','');renderSessionMenu();paintSessionBtn()}
+    }
+    toast('已移入回收站，可在文件中心还原');
+  }catch(e){toast('移入回收站失败：'+e.message)}
+}
+/* 彻底删除是唯一不可恢复的入口：先软删除落地（服务端会拒绝正在采集的场次），
+   再删行和文件。逐字稿与音频会消失，但已经生成的笔记仍然能打开。 */
+async function purgeSession(id){
+  if(!id)return;
+  const s=S.sessions.find(x=>x.id===id)||{};
+  const ok=await askConfirm({
+    title:'彻底删除这一场？',
+    desc:`彻底删除，不可恢复（含逐字稿与音频）。「${s.title||'这一场'}」已经生成的笔记会保留，仍然能打开。`,
+    okText:'彻底删除',
+    cancelText:'算了',
+    danger:true
+  });
+  if(!ok)return;
+  const wasCurrent=id===S.session;
+  try{
+    await post('/api/library/trash',{session_id:id});
+    await post('/api/library/purge',{session_id:id});
+    if(wasCurrent)S.session='';
+    await loadSessions();
+    if(wasCurrent){
+      const next=S.session;
+      S.session='';
+      if(next)await selectSession(next);
+      else{history.replaceState(null,'','');renderSessionMenu();paintSessionBtn()}
+    }
+    toast('已彻底删除，已生成的笔记仍可打开');
+  }catch(e){toast('彻底删除失败：'+e.message)}
+}
+/* 停止采集：只结束这一路的录制，音频正常收尾，场次留着可回放。
+   服务端把房间落成 stopped 并拒绝迟到的 live 上报，刷新后不会回弹。 */
+async function stopRoomOf(id){
+  if(!id)return;
+  const s=S.sessions.find(x=>x.id===id)||{};
+  if(!s.room_id){toast('这一场没有挂在在听列表里，没有可停止的采集');return}
+  if(!canStopRoom(s)){toast('这一场现在没有在采集，不需要再停。');return}
+  const ok=await askConfirm({
+    title:'停止这一路？',
+    desc:`「${s.title||'这一场'}」的录音会正常收尾保存，回放和逐字稿都不受影响。这一路会移到「已停止」，不再出现在「在听」里。`,
+    okText:'停止采集',
+    cancelText:'继续采集'
+  });
+  if(!ok)return;
+  try{
+    await post('/api/rooms/close',{id:s.room_id});
+    await loadSessions();
+    toast('已停止，录音会正常收尾保存');
+  }catch(e){toast('停止失败：'+e.message)}
+}
+/* 移除房间：只从收听页的在听列表里拿掉，场次、录音、笔记都不动。 */
+async function removeRoomOf(id){
+  const s=S.sessions.find(x=>x.id===id)||{};
+  if(!s.room_id){toast('这一场没有挂在在听列表里');return}
+  const ok=await askConfirm({
+    title:'移除这一路？',
+    desc:'从在听列表移除？已经录下的内容会保留，仍能在工作台找到，已经生成的笔记和逐字稿都不受影响。这里不会移入回收站，也不会彻底删除任何东西。',
+    okText:'移除房间',
+    cancelText:'先留着',
+    danger:true
+  });
+  if(!ok)return;
+  try{
+    await post('/api/rooms/remove',{id:s.room_id});
+    await loadSessions();
+    toast('已从在听列表移除，已录内容会保留');
+  }catch(e){toast('移除失败：'+e.message)}
+}
+/* 这一场现在能不能按「停止采集」：场次正在录制，或者它挂的那一路还在启动中。 */
+function canStopRoom(s){
+  return !!s.room_id&&(s.audio_state==='live'||s.room_state==='starting');
+}
+/* 在听列表里的那一路现在是什么状态：停止之后房间还留在列表里，
+   但卡片不能再把它说成「在听」。 */
+const ROOM_STATE_NAME={live:'采集中',starting:'启动中',pending:'待启动',stopped:'已停止',failed:'采集失败'};
 function renderSessionMenu(){
   const q=($('#sessQ').value||'').trim().toLowerCase();
   const list=S.sessions.filter(s=>!q||String(s.title).toLowerCase().includes(q)
@@ -76,18 +178,50 @@ function renderSessionMenu(){
     `<div class="sess-day">${esc(g.k)}</div>`+g.items.map(s=>{
       const ast=s.audio_state||(s.audio_path?'ready':'none');
       const atxt=ast==='ready'?'有录音':ast==='missing'?'录音丢失':ast==='live'?'录制中':'无录音';
+      // 正在录制的场次不给回收站/删除入口：先停止采集，再允许清理（docs/28 风险表）。
+      // 服务端对这两种请求也会返 409 兜底。
+      const canTrash=ast!=='live';
+      // 四个动作各自独立：停止只结束录制，移除只移出在听列表，
+      // 移入回收站可还原，彻底删除不可恢复——按钮文案和落点都不共用。
+      // 不适用的动作置灰而不是隐藏：用户不必猜「是不是少了什么」。
+      const inRoom=!!s.room_id;
+      const acts=[
+        `<button class="sr-act" data-act="stop" data-id="${esc(s.id)}"${inRoom&&canStopRoom(s)?'':' disabled title="这一场现在没有在采集，不需要再停"'}>停止采集</button>`,
+        `<button class="sr-act" data-act="remove" data-id="${esc(s.id)}"${inRoom?'':' disabled title="这一场没有挂在在听列表里"'}>移除房间</button>`,
+        `<button class="sr-act warn" data-act="trash" data-id="${esc(s.id)}"${canTrash?'':' disabled title="正在录制，先停止采集才能移入回收站"'}>移入回收站</button>`,
+        `<button class="sr-act bad" data-act="purge" data-id="${esc(s.id)}"${canTrash?'':' disabled title="正在录制，先停止采集才能彻底删除"'}>彻底删除</button>`];
+      // 挂在在听列表里的场次标出那一路的状态：停止之后房间还留在列表里，
+      // 但这里要如实写成「已停止」，不能继续暗示它还在听。
+      const roomTag=inRoom?'<span class="sep">·</span><span class="sr-room"'
+        +' title="这一场挂在收听页的在听列表里">在听列表 · '+(ROOM_STATE_NAME[s.room_state]||'未知状态')+'</span>':'';
       return `
-      <button class="sess-row ${s.id===S.session?'on':''}" data-id="${esc(s.id)}">
+      <div class="sess-row ${s.id===S.session?'on':''}" data-id="${esc(s.id)}" role="button" tabindex="0">
         <span class="sr-top"><b>${esc(s.title)}</b><span class="sr-dur">${fmt(s.duration_s||0)}</span><span class="sr-edit" data-id="${esc(s.id)}" title="重命名这一场">✎</span></span>
         <span class="sr-sub">
           <span>${(dtShort(s.started_at).split(' ')[1])||''}</span><span class="sep">·</span>
           <span>${s.capture_only?'仅录制':(s.n_utterances||0)+' 条'}</span><span class="sep">·</span>
           <span>${s.capture_only?'采集节点':(MODE_NAME[s.source_mode]||(s.is_demo?'演示数据':'未知来源'))}</span>
           <span class="sr-audio ${ast==='ready'?'':'no'}" title="${atxt}">${atxt}</span>
-        </span></button>`}).join('')).join('');
-  $$('#sessList .sess-row').forEach(b=>b.onclick=()=>selectSession(b.dataset.id));
+          ${roomTag}
+        </span>
+        <span class="sr-acts">${acts.join('')}</span>
+      </div>`}).join('')).join('');
+  $$('#sessList .sess-row').forEach(b=>{
+    b.onclick=()=>selectSession(b.dataset.id);
+    b.onkeydown=ev=>{
+      // 焦点在行内按钮（四个动作 / 改名）上时，Enter 是那个按钮的事，不能顺带切换场次。
+      if(ev.target.closest('button,.sr-edit'))return;
+      if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();selectSession(b.dataset.id)}
+    };
+  });
   $$('#sessList .sr-edit').forEach(e=>e.onclick=ev=>{
     ev.stopPropagation();ev.preventDefault();renameSession(e.dataset.id);
+  });
+  const actOf={stop:stopRoomOf, remove:removeRoomOf, trash:trashSession, purge:purgeSession};
+  $$('#sessList .sr-act').forEach(e=>e.onclick=ev=>{
+    ev.stopPropagation();ev.preventDefault();
+    const fn=actOf[e.dataset.act];
+    if(fn)fn(e.dataset.id);
   });
 }
 function sessOpen(v){
@@ -168,4 +302,4 @@ async function loadMeta(){
   resumeRun();
 }
 
-export { MODE_NAME, dayLabel, dtShort, loadMeta, loadSessions, paintSessionBtn, renameSession, renderSessionMenu, selectSession, sessOpen };
+export { MODE_NAME, dayLabel, dtShort, loadMeta, loadSessions, paintSessionBtn, purgeSession, removeRoomOf, renameSession, renderSessionMenu, selectSession, sessOpen, stopRoomOf, trashSession };

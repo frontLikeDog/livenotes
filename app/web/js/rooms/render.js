@@ -165,14 +165,20 @@ import { openDetail, openDiag, renderDetail, renderDiag } from './detail.js';
       meta.push("在听 · 会话丢失");
     }
     if(r.updated_at) meta.push("更新 "+timeOf(r.updated_at));
+    // 场次被移入回收站/彻底删除后房间卡片仍然保留，只标一下，不自动改房间状态。
+    if(r.trashed) meta.push('<b class="trashed">场次已移入回收站</b>');
+    if(r.purged) meta.push('<b class="trashed">场次已彻底删除</b>');
 
     const acts = [];
+    // 彻底删除后录音和逐字稿都没了：「回放」只会在阅读页拿到 404，
+    // 该给的是那份还活着的笔记。
+    const canReplay = !!r.sessionId && !r.purged;
     if(isListening(r)){
       acts.push('<button class="act primary" data-act="live" data-id="'+r.id+'">'
         +(r.session&&r.session.capture_only?'录音详情':'实时字幕')+'</button>');
       acts.push('<button class="act" data-act="reader" data-id="'+r.id+'">回放</button>');
     } else if(r.state==="stopped"){
-      if(r.sessionId) acts.push('<button class="act primary" data-act="reader" data-id="'+r.id+'">回放</button>');
+      if(canReplay) acts.push('<button class="act primary" data-act="reader" data-id="'+r.id+'">回放</button>');
       acts.push('<button class="act" data-act="retry" data-id="'+r.id+'">重试</button>');
     } else if(r.state==="failed" || r.state==="live"){
       if(r.state==="failed" && r.switchReady){
@@ -185,6 +191,37 @@ import { openDetail, openDiag, renderDetail, renderDiag } from './detail.js';
       acts.push('<button class="act" data-act="cancel" data-id="'+r.id+'">取消</button>');
     } else if(r.state==="starting"){
       acts.push('<button class="act" data-act="diag" data-id="'+r.id+'">看诊断</button>');
+    }
+    // 四个动作在同一张卡上分开列：停止只结束采集，移除只移出在听列表，
+    // 移入回收站可还原，彻底删除不可恢复——文案和落点都不共用。
+    // 不适用的动作保留成灰色 disabled，用户才知道这张卡上确实只有这四种操作，
+    // 而不是「怎么少了一个」。
+    const listening = isListening(r) || r.state==="starting";
+    acts.push('<button class="act" data-act="stop" data-id="'+r.id+'"'
+      +(listening?'':' disabled title="这一路已经停止或还没开始，不需要再停"')
+      +'>停止采集</button>');
+    acts.push('<button class="act bad" data-act="remove" data-id="'+r.id+'"'
+      +' title="只从在听列表移除，场次、录音和笔记都保留">移除房间</button>');
+    const canDelete = !!r.sessionId && !r.purged;
+    acts.push('<button class="act warn" data-act="trash" data-id="'+r.id+'"'
+      +' title="软删除：音频进回收站，逐字稿和总结保留，可还原"'
+      +(canDelete && !r.trashed?'':' disabled')+'>'
+      +(r.trashed?'已在回收站':r.purged?'已彻底删除':'移入回收站')+'</button>');
+    // 已经在回收站里的场次，就地给还原入口：不然「可找回」只是句口号，
+    // 用户还得自己找到文件中心的回收站标签页。
+    if(r.trashed && r.sessionId){
+      acts.push('<button class="act" data-act="restore" data-id="'+r.id+'"'
+        +' title="从回收站还原这一场，录音也会一起移回来">还原</button>');
+    }
+    acts.push('<button class="act bad" data-act="purge" data-id="'+r.id+'"'
+      +' title="不可恢复：删掉逐字稿与音频，已生成的笔记保留"'
+      +(canDelete?'':' disabled')+'>彻底删除</button>');
+    // 彻底删除后场次从工作台和笔记库一起消失，只剩这张房间卡：
+    // 这里必须有「打开笔记」，否则「笔记还在」等于一句空话。
+    if(r.purged && r.hasNote && r.sessionId){
+      acts.push('<a class="act" href="/note?session_id='+encodeURIComponent(r.sessionId)
+        +'" target="_blank" rel="noopener" data-act="note" data-id="'+r.id+'"'
+        +' title="场次已彻底删除，这份笔记仍然能打开">打开笔记</a>');
     }
     acts.push('<button class="act more" data-act="detail" data-id="'+r.id+'" aria-label="放大 '+esc(r.name)+'">⋯</button>');
 
@@ -262,14 +299,32 @@ import { openDetail, openDiag, renderDetail, renderDiag } from './detail.js';
       if(tr && num(tr.platform_mb_per_hour) > 0){
         meta += " · ↓" + Math.round(num(tr.platform_mb_per_hour)) + " MB/h";
       }
+      if(r.trashed) meta += " · 场次已移入回收站";
+      if(r.purged) meta += " · 场次已彻底删除";
       const acts = [];
       if(isListening(r)) acts.push('<a href="/live?session='+encodeURIComponent(r.sessionId||"")+'">'
         +(r.session&&r.session.capture_only?'录音详情':'实时字幕')+'</a>');
-      if(r.sessionId) acts.push('<a href="/reader?session='+encodeURIComponent(r.sessionId)+'">回放</a>');
+      // 彻底删除后录音不在了，「回放」只会空跑；改为指向还活着的笔记。
+      if(r.sessionId && !r.purged) acts.push('<a href="/reader?session='+encodeURIComponent(r.sessionId)+'">回放</a>');
+      if(r.purged && r.hasNote && r.sessionId) acts.push('<a href="/note?session_id='
+        +encodeURIComponent(r.sessionId)+'" title="场次已彻底删除，这份笔记仍然能打开">打开笔记</a>');
       if(r.state==="failed" && r.switchReady) acts.push('<button data-lact="switch" data-id="'+r.id+'">切换浏览器</button>');
       if(r.state==="failed" || r.state==="stopped" || (r.state==="live" && !isListening(r))) acts.push('<button data-lact="retry" data-id="'+r.id+'">'+(r.state==="failed"&&r.switchReady?"重试直取":"重试")+'</button>');
-      if(r.state==="live" || r.state==="starting") acts.push('<button class="danger" data-lact="stop" data-id="'+r.id+'">停止</button>');
-      acts.push('<button class="danger" data-lact="del" data-id="'+r.id+'">删除</button>');
+      // 四个动作固定四个位置：不适用的置灰，别让用户以为入口丢了。
+      const listening = isListening(r) || r.state==="starting";
+      const canDelete = !!r.sessionId && !r.purged;
+      acts.push('<button class="danger" data-lact="stop" data-id="'+r.id+'"'
+        +(listening?'':' disabled title="这一路已经停止或还没开始"')+'>停止采集</button>');
+      acts.push('<button class="danger" data-lact="remove" data-id="'+r.id+'"'
+        +' title="只从在听列表移除，场次、录音和笔记都保留">移除房间</button>');
+      acts.push('<button class="warn" data-lact="trash" data-id="'+r.id+'"'
+        +(canDelete && !r.trashed?'':' disabled')+'>'
+        +(r.trashed?'已在回收站':r.purged?'已彻底删除':'移入回收站')+'</button>');
+      // 回收站里的场次就地给还原：不用再把用户推去另一个页面找。
+      if(r.trashed && r.sessionId) acts.push('<button data-lact="restore" data-id="'+r.id+'"'
+        +' title="从回收站还原这一场，录音也会一起移回来">还原</button>');
+      acts.push('<button class="danger" data-lact="purge" data-id="'+r.id+'"'
+        +(canDelete?'':' disabled')+'>彻底删除</button>');
       return '<div class="row">'
         + '<span class="dot '+st.dot+'"></span>'
         + '<div class="main"><div class="nm">'+esc(nm)+'</div>'
@@ -285,7 +340,10 @@ import { openDetail, openDiag, renderDetail, renderDiag } from './detail.js';
       if(k==="retry") handleAction("retry", b.dataset.id, b);
       if(k==="switch") handleAction("switch", b.dataset.id, b);
       if(k==="stop") handleAction("stop", b.dataset.id, b);
-      if(k==="del") handleAction("del", b.dataset.id, b);
+      if(k==="remove" || k==="del") handleAction("remove", b.dataset.id, b);
+      if(k==="trash") handleAction("trash", b.dataset.id, b);
+      if(k==="restore") handleAction("restore", b.dataset.id, b);
+      if(k==="purge") handleAction("purge", b.dataset.id, b);
     });
   }
 

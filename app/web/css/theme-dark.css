@@ -369,6 +369,23 @@
   background:rgba(127,211,174,.13);color:var(--ok)}
 :is(html[data-theme="dark"], html[data-theme="studio"]) .sr-audio.no{
   background:var(--panel-3);color:var(--faint)}
+/* 场次行四个动作的按钮在暗色下要压回面板底色，否则白底会跳出来 */
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-act{
+  background:var(--panel-2);border-color:var(--line-2);color:var(--muted)}
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-act:hover{
+  background:var(--panel-3);border-color:var(--accent-line);color:var(--ink)}
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-act.warn{color:var(--warn)}
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-act.warn:hover{
+  background:var(--warn-bg);border-color:var(--warn-bd);color:var(--warn)}
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-act.bad{color:var(--bad)}
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-act.bad:hover{
+  background:rgba(233,124,112,.14);border-color:rgba(233,124,112,.38);color:var(--bad)}
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-room{
+  background:var(--accent-soft);color:var(--accent)}
+/* 置灰的动作在暗色下 hover 也要保持置灰：通用 hover 规则优先级更高，不压回去会像能点 */
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-act[disabled],
+:is(html[data-theme="dark"], html[data-theme="studio"]) .sr-act[disabled]:hover{
+  background:var(--panel-2);border-color:var(--line-2);color:var(--muted)}
 :is(html[data-theme="dark"], html[data-theme="studio"]) .modal p,
 :is(html[data-theme="dark"], html[data-theme="studio"]) .modal li{color:var(--ink)}
 :is(html[data-theme="dark"], html[data-theme="studio"]) .modal h4{color:var(--accent)}
@@ -519,6 +536,8 @@
   background:var(--panel-2);border-color:var(--line-2);color:var(--ink)}
 :is(html[data-theme="dark"], html[data-theme="studio"]) .dlg-actions .ok{
   background:var(--accent);border-color:var(--accent);color:var(--primary-ink)}
+:is(html[data-theme="dark"], html[data-theme="studio"]) .dlg-actions .ok.danger{
+  background:var(--danger);border-color:var(--danger);color:#fff}
 :is(html[data-theme="dark"], html[data-theme="studio"]) .m-tabbar{
   background:var(--panel);border-top-color:var(--line)}
 :is(html[data-theme="dark"], html[data-theme="studio"]) .m-tabbar button.on{

@@ -152,7 +152,7 @@ input[type=range]{width:100%;accent-color:var(--accent);height:18px}
 .sess-list{overflow:auto;padding:5px}
 .sess-day{font-size:10.5px;color:var(--faint);padding:8px 9px 3px;font-weight:700;letter-spacing:.3px}
 .sess-row{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;padding:7px 9px;
-  border:1px solid transparent;border-radius:7px;background:transparent}
+  border:1px solid transparent;border-radius:7px;background:transparent;cursor:pointer}
 .sess-row:hover{background:var(--hover);border-color:transparent;color:var(--text)}
 .sess-row.on{background:var(--accent-soft);border-color:#cddaff}
 .sr-top{display:flex;align-items:center;gap:8px}
@@ -161,6 +161,21 @@ input[type=range]{width:100%;accent-color:var(--accent);height:18px}
 .sr-edit{opacity:0;font-size:12px;color:var(--faint);padding:0 4px;transition:opacity .12s}
 .sess-row:hover .sr-edit{opacity:1}
 .sr-edit:hover{color:var(--accent)}
+/* 场次行的四个动作：停止 / 移除 / 移入回收站 / 彻底删除。
+   默认常显（不靠 hover 才发现），但用低对比度让它不抢「切换场次」的点击。 */
+.sr-room{font-size:9.5px;padding:0 5px;border-radius:3px;background:#eef2ff;color:var(--accent)}
+.sr-acts{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;opacity:.7;transition:opacity .12s}
+.sess-row:hover .sr-acts,.sess-row:focus-within .sr-acts,.sess-row.on .sr-acts{opacity:1}
+.sr-act{font-size:10.5px;line-height:1.6;padding:0 6px;border-radius:4px;cursor:pointer;
+  border:1px solid var(--border);background:#fff;color:var(--muted)}
+.sr-act:hover{border-color:#c7ced9;color:var(--text);background:var(--hover)}
+.sr-act.stop:hover{color:var(--text)}
+.sr-act.warn{color:#b5761a}
+.sr-act.warn:hover{border-color:var(--warn-bd);background:var(--warn-bg);color:#b5761a}
+.sr-act.bad{color:var(--danger)}
+.sr-act.bad:hover{border-color:#ffccc7;background:#fff1f0;color:var(--danger)}
+.sr-act[disabled]{opacity:.4;cursor:not-allowed}
+.sr-act[disabled]:hover{border-color:var(--border);background:#fff;color:var(--muted)}
 .sr-dur{font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums;font-family:ui-monospace,Consolas,monospace}
 .sr-sub{font-size:10.5px;color:var(--muted);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sr-sub .sep{color:#d5d9e0}
@@ -192,6 +207,9 @@ input[type=range]{width:100%;accent-color:var(--accent);height:18px}
 .dlg-actions button:hover{background:#26303f;border-color:#4a6cff;color:#fff}
 .dlg-actions .ok{background:#3358e0;border-color:#3358e0;color:#fff;font-weight:600}
 .dlg-actions .ok:hover{background:#2a49c4;color:#fff}
+/* 危险确认：移入回收站这类动作，主按钮必须和「改名」的蓝色区分开 */
+.dlg-actions .ok.danger{background:var(--danger);border-color:var(--danger)}
+.dlg-actions .ok.danger:hover{background:#cf3b40;border-color:#cf3b40;color:#fff}
 /* player */
 .player{height:60px;margin:0 12px 10px;background:#fff;border:1px solid var(--border);
   border-radius:10px;display:flex;align-items:center;gap:14px;padding:0 16px}
