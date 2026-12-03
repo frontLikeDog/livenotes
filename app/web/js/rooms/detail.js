@@ -156,6 +156,8 @@ import { syncUrl } from './view.js';
     }
     kv.push('<dt>入库</dt><dd class="'+ing.tone+'">'+ing.label+'</dd>');
     kv.push('<dt>会话</dt><dd class="'+(r.sessionId?"mono":"muted")+'">'+esc(r.sessionId||"—")+'</dd>');
+    if(r.trashed) kv.push('<dt>回收站</dt><dd class="warn">已移入回收站，可在文件中心还原</dd>');
+    if(r.purged) kv.push('<dt>回收站</dt><dd class="bad">场次已彻底删除，笔记仍可打开</dd>');
     kv.push('<dt>已录</dt><dd>'+(session?fmt(session.elapsed):"—")+'</dd>');
     if(session && session.capture_only){
       kv.push('<dt>有声</dt><dd>'+(session.audible_s!=null?fmt(session.audible_s):"—")+'</dd>');
@@ -180,7 +182,13 @@ import { syncUrl } from './view.js';
     const coNow = !!(session && session.capture_only);
     if(isListening(r) && r.sessionId) acts.push('<button class="btn primary" data-dact="listen" data-id="'+r.id+'">'+(coNow?'听录音':'听最近')+'</button>');
     if(isListening(r) && !coNow) acts.push('<button class="btn" data-dact="live" data-id="'+r.id+'">实时字幕</button>');
-    if(r.sessionId) acts.push('<button class="btn" data-dact="reader" data-id="'+r.id+'">回放</button>');
+    if(r.sessionId && !r.purged) acts.push('<button class="btn" data-dact="reader" data-id="'+r.id+'">回放</button>');
+    // 场次被彻底删除后录音和逐字稿都不在了，回放只会 404；但笔记还在，
+    // 这里给出唯一还能打开的入口。
+    if(r.purged && r.hasNote && r.sessionId){
+      acts.push('<a class="btn primary" href="/note?session_id='+encodeURIComponent(r.sessionId)
+        +'" target="_blank" rel="noopener" title="场次已彻底删除，这份笔记仍然能打开">打开笔记</a>');
+    }
     if(r.state==="failed" && r.switchReady){
       acts.push('<button class="btn primary" data-dact="switch" data-id="'+r.id+'">切换到'+esc(switchEngineLabel(r.switchEngine))+'采集</button>');
     }
@@ -188,9 +196,29 @@ import { syncUrl } from './view.js';
       acts.push('<button class="btn" data-dact="retry" data-id="'+r.id+'">'
         +(r.state==="failed"&&r.switchReady?"重试直取":"重试")+'</button>');
     }
-    if(r.state==="live" || r.state==="starting") acts.push('<button class="btn danger" data-dact="stop" data-id="'+r.id+'">停止</button>');
+    // 四个动作和卡片 / 列表视图保持一致：固定四个位置，不适用的置灰。
+    const listening = isListening(r) || r.state==="starting";
+    const canDelete = !!r.sessionId && !r.purged;
+    acts.push('<button class="btn danger" data-dact="stop" data-id="'+r.id+'"'
+      +(listening?'':' disabled title="这一路已经停止或还没开始，不需要再停"')+'>停止采集</button>');
     if(r.state==="pending") acts.push('<button class="btn" data-dact="cancel" data-id="'+r.id+'">取消</button>');
-    acts.push('<button class="btn danger" data-dact="del" data-id="'+r.id+'">删除</button>');
+    acts.push('<button class="btn danger" data-dact="remove" data-id="'+r.id+'"'
+      +' title="只从在听列表移除，场次、录音和笔记都保留">移除房间</button>');
+    acts.push('<button class="btn" data-dact="trash" data-id="'+r.id+'"'
+      +(r.trashed?' disabled title="这一场已经在回收站里了，可在文件中心还原"'
+        : canDelete?' title="软删除：音频进回收站，逐字稿和总结保留，可还原"'
+        : r.purged?' disabled title="这一场已经彻底删除，没有可移入回收站的东西"'
+        : ' disabled title="这一路还没有场次，没有可移入回收站的东西"')+'>'
+      +(r.trashed?'已在回收站':r.purged?'已彻底删除':'移入回收站')+'</button>');
+    // 回收站里的场次就地给还原：不用再把用户推去文件中心找。
+    if(r.trashed && r.sessionId){
+      acts.push('<button class="btn" data-dact="restore" data-id="'+r.id+'"'
+        +' title="从回收站还原这一场，录音也会一起移回来">还原</button>');
+    }
+    acts.push('<button class="btn danger" data-dact="purge" data-id="'+r.id+'"'
+      +(canDelete?' title="不可恢复：删掉逐字稿与音频，已生成的笔记保留"'
+        : r.purged?' disabled title="这一场已经彻底删除了，已经生成的笔记仍然可以打开"'
+        : ' disabled title="这一路还没有场次，没有可彻底删除的东西"')+'>彻底删除</button>');
 
     return '<div class="detail-grid">'
       + '<div class="detail-main">'+left.join("")+'</div>'

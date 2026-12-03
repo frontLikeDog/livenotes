@@ -86,10 +86,89 @@ def bookmarks(conn: sqlite3.Connection, sid: str) -> list[dict]:
     return out
 
 
+def _archived_note(conn: sqlite3.Connection, sid: str) -> dict | None:
+    """场次行已被彻底删除时的只读笔记：只靠 ``notes`` / ``note_units`` 残留拼出来。
+
+    彻底删除删的是录音、逐字稿和场次行；已经生成的笔记是另一份产物，不该跟着
+    一起消失。这里不重算任何东西，也不回头依赖 utterances/speakers/summaries。
+    """
+    note = store.get_note(conn, sid)
+    units = store.note_units_for_session(conn, sid)
+    if not note and not units:
+        return None
+    title = ""
+    overview = ""
+    points: list[dict] = []
+    highlights: list[dict] = []
+    marks: list[dict] = []
+    for u in units:
+        kind = str(u.get("kind") or "")
+        text = str(u.get("text") or "").strip()
+        if not text:
+            continue
+        title = title or str(u.get("title") or "").strip()
+        t = u.get("t")
+        try:
+            t = None if t is None else float(t)
+        except (TypeError, ValueError):
+            t = None
+        ref_id = str(u.get("ref_id") or "")
+        speaker = str(u.get("speaker") or "")
+        if kind == "summary":
+            overview = overview or text
+        elif kind == "point":
+            # note_units 的 text 就是「标题 + 概述 + 原话」拼起来的，直接当一句话用。
+            points.append({
+                "i": len(points), "title": text, "gist": "", "t_from": t,
+                "t_to": None, "quote": "", "speakers": [],
+                "claim_speaker": "", "claim_speaker_label": speaker,
+                "claim_speaker_source": "", "claim_speaker_speaker_id": "",
+                "stance": "", "topic": "", "evidence": [],
+            })
+        elif kind == "highlight":
+            highlights.append({"id": ref_id, "ref_id": ref_id,
+                               "peak_t": t, "t_start": t, "quote": text,
+                               "speaker_label": speaker, "source": "",
+                               "score": 0})
+        else:
+            marks.append({"id": ref_id, "ref_id": ref_id, "t": t or 0.0,
+                          "note": text, "kind": "mark", "source": "recording",
+                          "created_at": ""})
+    state = str((note or {}).get("state") or "")
+    if state not in ("ready", "partial"):
+        state = "ready" if units else (state or "empty")
+    generated_at = str((note or {}).get("generated_at") or "")
+    return {
+        "ok": True,
+        # 前端据此提示「这一场已经彻底删除」，并且不再提供回听/重建入口。
+        "purged": True,
+        "session": {"session_id": sid, "title": title or "已删除的场次",
+                    "started_at": "", "duration_s": 0.0, "source_mode": "",
+                    "audio_state": "none"},
+        "note_state": state,
+        "progress": int((note or {}).get("progress") or 0),
+        "note": note or {},
+        "summary": {"overview": overview, "topics": [], "engine": "",
+                    "engine_kind": "", "engine_model": "", "engine_reason": "",
+                    "generated_at": generated_at, "caveats": [], "stats": {}},
+        "streamer": "", "host": "",
+        "shape": {}, "points": points, "by_speaker": [], "opinion_map": {},
+        "highlights": highlights, "bookmarks": marks, "speakers": [],
+        "generated_at": generated_at, "related": [],
+        "counts": {"points": len(points), "highlights": len(highlights),
+                   "bookmarks": len(marks), "speakers": 0},
+    }
+
+
 def build_note(conn: sqlite3.Connection, sid: str) -> dict:
     """一场笔记的完整聚合。不存在返回 ``{"ok": False}``。"""
     s = store.get_session(conn, sid)
     if not s or s.get("deleted_at"):
+        # 场次行被彻底删除（purge）后不再有录音和逐字稿，但已经生成的笔记还在
+        # 库里：能拼出只读笔记就让它继续打得开，清理半成品不该顺手删掉笔记。
+        archived = None if s else _archived_note(conn, sid)
+        if archived:
+            return archived
         return {"ok": False, "error": "这篇笔记不存在"}
     summary = _summary(conn, sid)
     note = store.get_note(conn, sid)

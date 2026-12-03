@@ -108,6 +108,8 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
   }
 
   function playButton(t, label) {
+    // 场次被彻底删除后录音已经不在本机，再给播放按钮只会点出一个空页面。
+    if (S.data && S.data.purged) return el('span', 'hl-time', P1.fmtDur(t));
     var button = el('button', 'hl-play');
     button.type = 'button';
     button.setAttribute('aria-label', label || ('试听 ' + P1.fmtDur(t)));
@@ -258,6 +260,13 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     }
 
     var lead = String((data.summary || {}).overview || '').trim();
+    if (data.purged) {
+      // 场次已被彻底删除：录音和逐字稿都没了，只有这份笔记还在。
+      var gone = el('div', 'doc-status');
+      gone.textContent = '这一场已经被彻底删除，录音和逐字稿都不在了，'
+        + '这里只保留当时生成的笔记。';
+      doc.appendChild(gone);
+    }
     if (lead) {
       doc.appendChild(el('p', 'doc-lead', lead));
     } else if (state === 'ready' || state === 'partial') {
@@ -438,10 +447,14 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
       bookmarks.forEach(function (bm) {
         var row = el('div', 'bm-row');
         row.setAttribute('data-t', bm.t || 0);
-        var time = el('button', 'bm-time', P1.fmtDur(bm.t));
-        time.type = 'button';
-        time.title = '从这里回听';
-        time.addEventListener('click', function () { P1.nav(P1.playUrl(S.sid, bm.t)); });
+        // 彻底删除后原声已不在本机：时间码只作为位置标记，不再可点。
+        var time = data.purged ? el('span', 'bm-time', P1.fmtDur(bm.t))
+          : el('button', 'bm-time', P1.fmtDur(bm.t));
+        if (!data.purged) {
+          time.type = 'button';
+          time.title = '从这里回听';
+          time.addEventListener('click', function () { P1.nav(P1.playUrl(S.sid, bm.t)); });
+        }
         var body = el('div', 'bm-body');
         body.appendChild(el('p', null, bm.note || '（没有写备注）'));
         body.appendChild(el('span', null,
@@ -449,7 +462,7 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
             ? '收藏的高光' : '记录时标记'));
         row.appendChild(time);
         row.appendChild(body);
-        if (bm.kind === 'mark' || bm.kind === 'bookmark') {
+        if (!data.purged && (bm.kind === 'mark' || bm.kind === 'bookmark')) {
           var remove = el('button', 'bm-del', '×');
           remove.type = 'button';
           remove.setAttribute('aria-label', '移除这个书签');
@@ -498,25 +511,28 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     }
 
     var more = el('div', 'doc-more');
-    var raw = el('a', 'btn btn-ghost btn-sm', '查看逐字稿原文');
-    raw.href = '/reader?session=' + encodeURIComponent(S.sid);
-    var rebuild = el('button', 'btn btn-ghost btn-sm',
-      state === 'failed' ? '重新生成' : '重新整理');
-    rebuild.type = 'button';
-    rebuild.disabled = state === 'queued' || state === 'running';
-    rebuild.addEventListener('click', function () {
-      rebuild.disabled = true;
-      P1.post('/api/note/rebuild', { session_id: S.sid }).then(function (d) {
-        if (d.error) { P1.toast(d.error); rebuild.disabled = false; return; }
-        P1.toast('已重新整理');
-        load(true);
-      }).catch(function () {
-        rebuild.disabled = false;
-        P1.toast('整理没有开始，稍后再试。');
+    // 场次已被彻底删除：逐字稿没了，「重新整理」也没有输入，只留导出/分享。
+    if (!data.purged) {
+      var raw = el('a', 'btn btn-ghost btn-sm', '查看逐字稿原文');
+      raw.href = '/reader?session=' + encodeURIComponent(S.sid);
+      var rebuild = el('button', 'btn btn-ghost btn-sm',
+        state === 'failed' ? '重新生成' : '重新整理');
+      rebuild.type = 'button';
+      rebuild.disabled = state === 'queued' || state === 'running';
+      rebuild.addEventListener('click', function () {
+        rebuild.disabled = true;
+        P1.post('/api/note/rebuild', { session_id: S.sid }).then(function (d) {
+          if (d.error) { P1.toast(d.error); rebuild.disabled = false; return; }
+          P1.toast('已重新整理');
+          load(true);
+        }).catch(function () {
+          rebuild.disabled = false;
+          P1.toast('整理没有开始，稍后再试。');
+        });
       });
-    });
-    more.appendChild(raw);
-    more.appendChild(rebuild);
+      more.appendChild(raw);
+      more.appendChild(rebuild);
+    }
     doc.appendChild(more);
   }
 
@@ -525,7 +541,16 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
     source.innerHTML = '';
     var session = data.session || {};
     var shape = data.shape || {};
-    var rows = [
+    var rows = data.purged ? [
+      // 场次行已经没了：来源/形态/时长都无从得知，别用默认值假装知道。
+      ['来源', '场次已彻底删除'],
+      ['主要发言人', '—'],
+      ['形态', '—'],
+      ['记录时间', '—', true],
+      ['时长', '—', true],
+      ['状态', P1.noteState(data.note_state, data.progress).label],
+      ['音频', '已随场次删除']
+    ] : [
       ['来源', P1.sourceName(session.source_mode)],
       // 不写「主播/主持」：系统只能按发言量挑一个人，不等于认出了身份。
       ['主要发言人', data.streamer || '未命名'],
@@ -600,6 +625,8 @@ try{var _t=new URLSearchParams(location.search).get('theme');if(_t)document.docu
       else meta.appendChild(document.createTextNode(bit));
     });
     P1.$('#noteActions').hidden = false;
+    // 彻底删除后逐字稿已经不在，原文入口指向的页面只会是空的。
+    P1.$('#noteRaw').hidden = !!data.purged;
     P1.$('#noteRaw').href = '/reader?session=' + encodeURIComponent(S.sid);
     renderDoc(data);
     renderAside(data);

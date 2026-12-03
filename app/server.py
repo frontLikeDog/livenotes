@@ -674,8 +674,17 @@ def _mark_session_quality(rows: list[dict]) -> list[dict]:
     的那一条，避免把两场真实直播误判成重复。
     """
     active = {str(s.get("id") or "") for s in live.list_active()}
-    room_sids = {str(r.get("session_id") or "") for r in rooms.list_rooms()
-                 if r.get("session_id")}
+    # 一个场次通常只挂一路；真撞上多路时优先留在听的那路，卡片上的「停止采集」
+    # 才不会因为取到一条已停止的记录而置灰。
+    room_of: dict[str, dict] = {}
+    for r in rooms.list_rooms():
+        sid = str(r.get("session_id") or "")
+        if not sid:
+            continue
+        cur = room_of.get(sid)
+        if cur is None or (cur.get("state") != "live" and r.get("state") == "live"):
+            room_of[sid] = r
+    room_sids = set(room_of)
     groups: dict[str, list[dict]] = {}
     for r in rows:
         groups.setdefault(str(r.get("title") or ""), []).append(r)
@@ -722,6 +731,12 @@ def _mark_session_quality(rows: list[dict]) -> list[dict]:
         sid = str(s.get("id") or "")
         s["audio_state"] = _audio_state(sid, s.get("audio_path"), active)
         s["is_demo"] = sid.startswith("DEMO_") or s.get("source_mode") == "demo"
+        # 场次可能还挂在某个在听房间上：前端据此在同一条行上给「停止采集」
+        # 和「移除房间」，不用再跳去收听页找。room_state 让工作台能区分
+        # 「还在听」和「已经停了但房间还留在列表里」。
+        room = room_of.get(sid)
+        s["room_id"] = str((room or {}).get("id") or "")
+        s["room_state"] = str((room or {}).get("state") or "")
         duration = float(s.get("duration_s") or 0)
         n = int(s.get("n_utterances") or 0)
         # 仅采集本来就没有逐字稿，不能拿 n==0 判「空采集」；只有真的没录到
@@ -1433,6 +1448,22 @@ p{font-size:14px;line-height:1.75;margin:8px 0}
                         has_recording=_has_recording(conn, sid))
                     if upd:
                         rows[i] = upd
+            # 房间引用的场次可能已经被移入回收站、甚至彻底删除：这里只读地标一下，
+            # 卡片据此提示并收起不该再出现的删除入口，不自动改房间状态（docs/28 风险表）。
+            for r in rows:
+                sid = r.get("session_id") or ""
+                if not sid:
+                    r["trashed"] = False
+                    r["purged"] = False
+                    r["has_note"] = False
+                    continue
+                s = store.get_session(conn, sid)
+                r["trashed"] = bool(s and s.get("deleted_at"))
+                r["purged"] = s is None
+                # 彻底删除后场次从工作台和笔记库都消失了，笔记只能靠这张
+                # 还留着的房间卡找到入口；这里如实告诉前端「笔记还在」。
+                r["has_note"] = bool(store.get_note(conn, sid)
+                                      or store.note_units_for_session(conn, sid, limit=1))
             prefs = settings.prefs()
             return self._json({"rooms": rows,
                                "capture": {
@@ -1495,13 +1526,15 @@ p{font-size:14px;line-height:1.75;margin:8px 0}
             # 原子列表，前端不必从 points 里再猜一遍。
             out["claims"] = cards.session_claims(conn, sid)
             # 打开笔记顺手写一行状态：历史场次从此有 notes 行，卡片状态更准。
-            try:
-                store.upsert_note(conn, sid, state=out["note_state"],
-                                  progress=int(out.get("progress") or 0),
-                                  generated_at=out.get("generated_at") or
-                                  store.now())
-            except Exception:
-                traceback.print_exc()
+            # 场次已被彻底删除时只读，不再往库里补行（否则会留下孤儿 notes 行）。
+            if not out.get("purged"):
+                try:
+                    store.upsert_note(conn, sid, state=out["note_state"],
+                                      progress=int(out.get("progress") or 0),
+                                      generated_at=out.get("generated_at") or
+                                      store.now())
+                except Exception:
+                    traceback.print_exc()
             return self._json(out)
         if p == "/api/delivery/projects":
             return self._json(delivery.list_projects(conn, str(q.get("state") or "")))
@@ -1607,9 +1640,14 @@ p{font-size:14px;line-height:1.75;margin:8px 0}
             return self._json(reader.suggest_title(conn, sid, fresh=fresh))
         if p == "/api/export":
             sid = str(q.get("session_id") or "")
+            fmt = str(q.get("format") or "md").lower()
             if not store.get_session(conn, sid):
-                return self._json({"error": "场次不存在"}, 404)
-            body, ctype, name = export.build(conn, sid, str(q.get("format") or "md"))
+                # 场次被彻底删除后只剩那份笔记：只有笔记格式还能导出，
+                # 逐字稿/字幕这些格式确实没内容了。
+                if not (fmt in ("note_md", "note", "notes")
+                        and notes.build_note(conn, sid).get("ok")):
+                    return self._json({"error": "场次不存在"}, 404)
+            body, ctype, name = export.build(conn, sid, fmt)
             return self._attachment(body, ctype, name)
         if p == "/api/qr":
             text = str(q.get("text") or "")[:1200]
@@ -2954,12 +2992,20 @@ p{font-size:14px;line-height:1.75;margin:8px 0}
             if not s:
                 return self._json({"error": "场次不存在"}, 404)
             if p == "/api/library/trash":
+                # 正在采集的场次禁止移入回收站：先停止采集，再允许清理（docs/28 风险表）。
+                if sid in {str(x.get("id") or "") for x in live.list_active()}:
+                    return self._json({"error": "这一场正在录制，先停止采集再移入回收站"}, 409)
                 store.trash_session(conn, sid)
                 _move_audio(sid, to_trash=True)
             elif p == "/api/library/restore":
                 store.restore_session(conn, sid)
                 _move_audio(sid, to_trash=False)
             elif p == "/api/library/purge":
+                # 彻底删除同样不能绕过「先停止采集」：场次行没了，还在跑的
+                # 录制会话就成了没有归属的半成品。卡片入口是 trash → purge，
+                # 这里兜住直接调接口的情况。
+                if sid in {str(x.get("id") or "") for x in live.list_active()}:
+                    return self._json({"error": "这一场正在录制，先停止采集再彻底删除"}, 409)
                 store.purge_session(conn, sid)
                 for suffix in (".wav", ".pcm", ".m4a", ".opus"):
                     for d in (AUDIO_DIR, TRASH_DIR):

@@ -39,7 +39,10 @@ import { roomById } from './render.js';
     if(k==="switch"){ openSwitchConfirm(r); return; }
     if(k==="stop"){ openStopConfirm(r); return; }
     if(k==="cancel"){ cancelRoom(r); return; }
-    if(k==="del"){ openDeleteConfirm(r); return; }
+    if(k==="remove" || k==="del"){ openRemoveConfirm(r); return; }
+    if(k==="trash"){ openTrashConfirm(r); return; }
+    if(k==="restore"){ restoreSession(r); return; }
+    if(k==="purge"){ openPurgeConfirm(r); return; }
     if(k==="rename"){ openRename(r); return; }
   }
   async function retryRoom(r){
@@ -77,14 +80,41 @@ import { roomById } from './render.js';
       await fetchReal(false);
     }catch(e){ toast("停止失败："+e.message); }
   }
-  async function deleteRoom(r){
+  async function removeRoom(r){
     try{
+      // 只从在听列表移除，不动场次：_mark_room_stopped 故意保留 session_id，
+      // 所以已经录下的音频和逐字稿仍然能在工作台/回放里找到。
       await postJson("/api/rooms/remove",{id:r.id});
       state.ackKey = "";
       if(state.detailId===r.id) closeDetail();
-      toast("已从墙上移除，已录内容会保留。");
+      toast("已从在听列表移除，已录内容会保留，仍能在工作台找到。");
       await fetchReal(false);
-    }catch(e){ toast("删除失败："+e.message); }
+    }catch(e){ toast("移除失败："+e.message); }
+  }
+  async function trashSession(r){
+    try{
+      // 软删除：音频进 data/trash，逐字稿和总结都留着，随时能在文件中心还原。
+      await postJson("/api/library/trash",{session_id:r.sessionId});
+      toast("已移入回收站，卡片上的「还原」或文件中心都能找回。");
+      await fetchReal(false);
+    }catch(e){ toast("移入回收站失败："+e.message); }
+  }
+  async function restoreSession(r){
+    try{
+      // 还原是软删除的反向操作：场次回到工作台，录音从 data/trash 移回来。
+      await postJson("/api/library/restore",{session_id:r.sessionId});
+      toast("已从回收站还原，录音也移回来了。");
+      await fetchReal(false);
+    }catch(e){ toast("还原失败："+e.message); }
+  }
+  async function purgeSession(r){    try{
+      // 彻底删除必须先软删除落地（服务端会拒绝正在采集的场次），
+      // 所以顺序是 trash → purge：任何一步失败都不会留下半删的数据。
+      await postJson("/api/library/trash",{session_id:r.sessionId});
+      await postJson("/api/library/purge",{session_id:r.sessionId});
+      toast("已彻底删除，这一场不会再出现；已生成的笔记仍可打开。");
+      await fetchReal(false);
+    }catch(e){ toast("彻底删除失败："+e.message); }
   }
   async function renameRoom(r, name){
     try{
@@ -135,10 +165,16 @@ import { roomById } from './render.js';
     };
   }
   function openStopConfirm(r){
-    openModal('<div class="sheet-body"><h3 class="modal-title">停止「'+esc(r.name)+'」？</h3>'
-      + '<p class="modal-text">会停止采集并关闭这一路的<b>专属采集浏览器</b>。已经录下的音频会正常收尾保存，回放不受影响。</p>'
-      + '<div class="modal-actions"><button class="btn" data-mclose>取消</button>'
-      + '<button class="btn danger" data-mfocus data-confirm="stop">停止这一路</button></div></div>');
+    if(!(isListening(r) || r.state==="starting")){
+      toast("这一路已经停止或还没开始，不需要再停。");
+      return;
+    }
+    openModal('<div class="sheet-body"><h3 class="modal-title">停止「'+esc(r.name)+'」的采集？</h3>'
+      + '<p class="modal-text">停止这一路？录音会正常收尾保存，回放和逐字稿都不受影响。'
+      + '会关闭这一路的<b>专属采集浏览器</b>。'
+      + '这一路会移到「已停止」，不再出现在「在听」里。</p>'
+      + '<div class="modal-actions"><button class="btn" data-mclose>继续采集</button>'
+      + '<button class="btn danger" data-mfocus data-confirm="stop">停止采集</button></div></div>');
     $("[data-confirm='stop']").onclick = ()=>{ closeModal(); stopRoom(r); };
   }
   function openRename(r){
@@ -163,14 +199,50 @@ import { roomById } from './render.js';
       input.select();
     }
   }
-  function openDeleteConfirm(r){
-    openModal('<div class="sheet-body"><h3 class="modal-title">删除「'+esc(r.name)+'」？</h3>'
-      + '<p class="modal-text">会先停止这一路采集，再从收听列表移除；<b>已经录下的内容会保留</b>，之后还能在回放里找到。</p>'
-      + '<div class="modal-actions"><button class="btn" data-mclose>取消</button>'
-      + '<button class="btn danger" data-mfocus data-confirm="del">删除房间</button></div></div>');
-    $("[data-confirm='del']").onclick = ()=>{ closeModal(); deleteRoom(r); };
+  function openRemoveConfirm(r){
+    // 「移除」只处理这一路在听列表里的位置，不碰场次、笔记和音频文件，
+    // 所以文案必须和「移入回收站」「彻底删除」明确区分开。
+    const busy = isListening(r) || r.state==="starting" || r.state==="pending";
+    openModal('<div class="sheet-body"><h3 class="modal-title">移除这一路？</h3>'
+      + '<p class="modal-text">从在听列表移除？已经录下的内容会保留，仍能在工作台找到，'
+      + '已经生成的笔记和逐字稿都不受影响。'
+      + (busy ? '<b>会先停止这一路采集，再移除。</b>' : '')
+      + '</p>'
+      + '<p class="modal-text muted">这里不会移入回收站，也不会彻底删除任何东西。</p>'
+      + '<div class="modal-actions"><button class="btn" data-mclose>先留着</button>'
+      + '<button class="btn danger" data-mfocus data-confirm="remove">移除房间</button></div></div>');
+    $("[data-confirm='remove']").onclick = ()=>{ closeModal(); removeRoom(r); };
+  }
+  function openTrashConfirm(r){
+    if(!r.sessionId){ toast("这一路还没有场次，没有可移入回收站的东西。"); return; }
+    if(r.purged){ toast("这一场已经彻底删除了，笔记还在，但场次没法再移入回收站。"); return; }
+    if(r.trashed){ toast("这一场已经在回收站里了，卡片上的「还原」可以直接找回来。"); return; }
+    const busy = isListening(r) || r.state==="starting";
+    openModal('<div class="sheet-body"><h3 class="modal-title">移到回收站？</h3>'
+      + '<p class="modal-text">「'+esc(r.name||"这一场")+'」的音频会一起移到回收站，'
+      + '逐字稿和总结保留，卡片上的「还原」或文件中心都能找回来。</p>'
+      + (busy ? '<p class="modal-text muted"><b>这一路还在采集，先停止采集才能移入回收站。</b></p>' : '')
+      + '<p class="modal-text muted">这里不是彻底删除：笔记和逐字稿都还在。</p>'
+      + '<div class="modal-actions"><button class="btn" data-mclose>先留着</button>'
+      + '<button class="btn danger" data-mfocus data-confirm="trash"'+(busy?" disabled":"")+'>移到回收站</button></div></div>');
+    const b = $("[data-confirm='trash']");
+    if(b) b.onclick = ()=>{ if(busy) return; closeModal(); trashSession(r); };
+  }
+  function openPurgeConfirm(r){
+    if(!r.sessionId){ toast("这一路还没有场次，没有可彻底删除的东西。"); return; }
+    if(r.purged){ toast("这一场已经彻底删除了，已经生成的笔记仍然可以打开。"); return; }
+    const busy = isListening(r) || r.state==="starting";
+    openModal('<div class="sheet-body"><h3 class="modal-title">彻底删除这一场？</h3>'
+      + '<p class="modal-text">彻底删除，不可恢复（含逐字稿与音频）。'
+      + '已经生成的笔记会保留，仍然能打开。</p>'
+      + (busy ? '<p class="modal-text muted"><b>这一路还在采集，先停止采集才能删除。</b></p>' : '')
+      + '<p class="modal-text muted">想留条后路就用「移到回收站」，那里还能还原。</p>'
+      + '<div class="modal-actions"><button class="btn" data-mclose>算了</button>'
+      + '<button class="btn danger" data-mfocus data-confirm="purge"'+(busy?" disabled":"")+'>彻底删除</button></div></div>');
+    const b = $("[data-confirm='purge']");
+    if(b) b.onclick = ()=>{ if(busy) return; closeModal(); purgeSession(r); };
   }
 
   /* ================================================================ canvas */
 
-export { cancelRoom, closeModal, deleteRoom, handleAction, openDeleteConfirm, openModal, openRename, openStopConfirm, openSwitchConfirm, renameRoom, retryRoom, stopRoom, switchRoom, toast };
+export { cancelRoom, closeModal, handleAction, openModal, openPurgeConfirm, openRemoveConfirm, openRename, openStopConfirm, openSwitchConfirm, openTrashConfirm, purgeSession, removeRoom, renameRoom, restoreSession, retryRoom, stopRoom, switchRoom, toast, trashSession };
