@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -545,11 +546,45 @@ END;
 NOTE_INDEX_VERSION = "1"
 
 
+#: 切 WAL 时进程内串行，避免自己人跟自己人抢排它锁。
+_WAL_LOCK = threading.Lock()
+
+
+def _journal_mode(conn: sqlite3.Connection) -> str:
+    """读当前 journal 模式。读这个 pragma 不拿排它锁，并发写的时候也能问。"""
+    try:
+        row = conn.execute("PRAGMA journal_mode").fetchone()
+    except sqlite3.OperationalError:
+        return ""
+    return str(row[0] or "").lower() if row else ""
+
+
+def _ensure_wal(conn: sqlite3.Connection) -> None:
+    """把库切到 WAL 模式。已经是 WAL 就不动。
+
+    `PRAGMA journal_mode=WAL` 要拿排它锁，而且不吃 connect() 的 timeout 和 busy_timeout：
+    别的连接正好在写时它立刻抛 `database is locked`。上一场取消/重启遗留的后台线程
+    （比如断流预警里 `logs.log_event` → `record_metric_event`）会在下一个连接开库时
+    撞上，把「开库」这一步随机炸掉。所以先读模式（读不抢锁），确实不是 WAL 才在进程内
+    串行切一次；切不动就按原模式先跑。journal_mode 是库级持久属性，下一次开库抢到锁会
+    自动补上，留在原模式只影响并发读写性能，不影响正确性——切 WAL 失败不该连连接一起废。
+    """
+    if _journal_mode(conn) == "wal":
+        return
+    with _WAL_LOCK:
+        if _journal_mode(conn) == "wal":
+            return
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            pass
+
+
 def connect() -> sqlite3.Connection:
     ensure_dirs()
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    _ensure_wal(conn)
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
